@@ -246,6 +246,44 @@ class ModelSubmission(Model):
     }
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from numpy.f2py.crackfortran import openhook\n"
+        "f = openhook('/etc/passwd', 'r')\n"
+        "next(f)\n",
+        "from pandas.compat import get_lzma_file\n"
+        "get_lzma_file()('/tmp/audit.xz', 'wb')\n",
+        "import numpy.testing as npt\n"
+        "npt.temppath(dir='/tmp')\n",
+    ],
+)
+def test_numpy_pandas_public_helper_submodule_bypasses_are_rejected(snippet: str) -> None:
+    result = scan_source(snippet, enforce_model_class=False)
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-import" in codes
+
+
+def test_numpy_pandas_root_and_safe_top_level_imports_remain_allowed() -> None:
+    result = scan_source(
+        """
+import numpy as np
+import pandas as pd
+from numpy import array
+from pandas import DataFrame
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        values = array([tick.weth_supply_apy, np.float64(1.0)])
+        frame = DataFrame({"x": values})
+        return Signal(target_size=float(frame["x"].mean()))
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
 @pytest.mark.parametrize("key", ["system", "fork", "open", "getenv"])
 def test_sensitive_string_subscript_call_keys_are_rejected(key: str) -> None:
     result = scan_source(

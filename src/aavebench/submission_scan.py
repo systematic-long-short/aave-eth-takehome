@@ -134,9 +134,19 @@ BLOCKED_ATTR_PATHS = frozenset({
 
 BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
 BLOCKED_PATH_PREFIXES = (
+    "numpy.f2py",
+    "numpy.lib",
+    "numpy.testing",
+    "pandas.compat",
     "pandas.io",
     "pandas.core",
+    "pandas.testing",
+    "pandas.util",
 )
+THIRD_PARTY_SUBMODULE_IMPORT_ROOTS = frozenset({
+    "numpy",
+    "pandas",
+})
 BLOCKED_LOADER_METHODS = frozenset({
     "exec_module",
     "get_code",
@@ -516,6 +526,8 @@ class SubmissionScanner(ast.NodeVisitor):
         root = module.split(".")[0]
         if root in BLOCKED_MODULES:
             self._add(node, "blocked-import", f"import of {root} is not allowed")
+        elif root in THIRD_PARTY_SUBMODULE_IMPORT_ROOTS and module != root:
+            self._add(node, "blocked-import", f"submodule import of {module} is not allowed")
         elif self._is_blocked_path(module):
             self._add(node, "blocked-import", f"import of {module} is not allowed")
         elif root == "aavebench" and module != "aavebench":
