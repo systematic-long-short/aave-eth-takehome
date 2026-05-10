@@ -833,6 +833,55 @@ class ModelSubmission(Model):
     assert "dynamic-call" in codes
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import operator\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return operator.call(dispatch['score'], 1)\n",
+        "import functools\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return functools.partial(dispatch['score'], 1)()\n",
+        "def unsafe(tick):\n"
+        "    dispatch = [lambda value: value]\n"
+        "    return next(iter(dispatch))(1)\n",
+    ],
+)
+def test_indirect_dynamic_callable_dispatch_forms_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+def test_statically_safe_partial_dispatch_remains_allowed() -> None:
+    result = scan_source(
+        """
+import functools
+import numpy as np
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        dispatch = {"score": np.clip}
+        score = functools.partial(dispatch["score"], tick.weth_supply_apy, 0.0, 1.0)()
+        return Signal(target_size=float(score))
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
 def test_dict_get_value_access_remains_allowed() -> None:
     result = scan_source(
         """

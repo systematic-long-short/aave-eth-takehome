@@ -141,6 +141,10 @@ BLOCKED_ATTR_PATHS = frozenset({
 })
 
 BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
+INDIRECT_CALL_DISPATCHERS = frozenset({
+    "functools.partial",
+    "operator.call",
+})
 BLOCKED_PATH_PREFIXES = (
     "numpy.f2py",
     "numpy.lib",
@@ -515,6 +519,7 @@ class SubmissionScanner(ast.NodeVisitor):
         raw_name = node.func.id if isinstance(node.func, ast.Name) else ""
         subscript_key = self._blocked_subscript_call_key(node.func)
         dynamic_target = self._blocked_dynamic_call_target(node.func)
+        indirect_dynamic_target = self._blocked_indirect_call_dispatch(node)
         if raw_name in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
         if self._is_blocked_path(path):
@@ -530,6 +535,12 @@ class SubmissionScanner(ast.NodeVisitor):
                 node,
                 "dynamic-call",
                 f"dynamic callable target from {dynamic_target} is not allowed",
+            )
+        if indirect_dynamic_target:
+            self._add(
+                node,
+                "dynamic-call",
+                f"dynamic callable target from {indirect_dynamic_target} is not allowed",
             )
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in BLOCKED_CALL_NAMES:
@@ -1123,7 +1134,7 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(node, ast.Subscript):
             return self._known_subscript_alias_path(node)
         if isinstance(node, ast.Call):
-            return self._known_get_call_alias_path(node)
+            return self._known_call_return_alias_path(node)
         return ""
 
     def _blocked_dynamic_call_target(self, node: ast.AST) -> str:
@@ -1143,6 +1154,26 @@ class SubmissionScanner(ast.NodeVisitor):
             if key is not None:
                 return f".get({key!r})"
             return ".get(...)"
+        if isinstance(node, ast.Call):
+            path = self._known_call_return_alias_path(node)
+            if self._is_statically_safe_callable_path(path):
+                return ""
+            invoker_target = self._blocked_indirect_call_dispatch(node)
+            if invoker_target:
+                return invoker_target
+            call_path = self._call_path(node.func)
+            if call_path:
+                return f"{call_path}(...)"
+            return "call result"
+        return ""
+
+    def _blocked_indirect_call_dispatch(self, node: ast.Call) -> str:
+        path = self._call_path(node.func)
+        if path not in INDIRECT_CALL_DISPATCHERS or not node.args:
+            return ""
+        target = self._blocked_dynamic_call_target(node.args[0])
+        if target:
+            return f"{path}({target})"
         return ""
 
     def _is_statically_safe_callable_path(self, path: str) -> bool:
@@ -1157,6 +1188,17 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _is_get_dispatch_call(self, node: ast.Call) -> bool:
         return isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+
+    def _known_call_return_alias_path(self, node: ast.Call) -> str:
+        get_path = self._known_get_call_alias_path(node)
+        if get_path:
+            return get_path
+        return self._known_partial_call_alias_path(node)
+
+    def _known_partial_call_alias_path(self, node: ast.Call) -> str:
+        if self._call_path(node.func) != "functools.partial" or not node.args:
+            return ""
+        return self._assignment_alias_path(node.args[0])
 
     def _known_get_call_alias_path(self, node: ast.Call) -> str:
         if not self._is_get_dispatch_call(node) or not node.args:
