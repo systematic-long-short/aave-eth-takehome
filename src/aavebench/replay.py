@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import multiprocessing as mp
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -87,6 +87,128 @@ def load_model(path: str | Path, *, class_name: str = "ModelSubmission", config:
     return model
 
 
+def _process_context() -> mp.context.BaseContext:
+    methods = mp.get_all_start_methods()
+    if "fork" in methods:
+        return mp.get_context("fork")
+    return mp.get_context()
+
+
+def _model_worker_loop(model: Model, connection: Any) -> None:
+    try:
+        while True:
+            try:
+                command, payload = connection.recv()
+            except EOFError:
+                return
+            if command == "close":
+                return
+            try:
+                if command == "start":
+                    model.on_start(payload)
+                    connection.send(("ok", None))
+                elif command == "tick":
+                    connection.send(("ok", normalize_signal(model.on_tick(payload))))
+                elif command == "finish":
+                    model.on_finish(payload)
+                    connection.send(("ok", None))
+                else:
+                    connection.send(("error", f"unknown command {command!r}"))
+            except BaseException as exc:  # noqa: BLE001 - candidate exceptions flatten the model.
+                connection.send(("error", repr(exc)))
+    finally:
+        connection.close()
+
+
+class _ProcessModelRunner:
+    """Persistent process boundary for candidate lifecycle calls.
+
+    State is preserved inside the child process while it remains responsive. If
+    a lifecycle call exceeds its wall-clock budget, the process is killed and
+    future ticks stay flat because the in-process model state cannot be safely
+    recovered after terminating arbitrary candidate code.
+    """
+
+    def __init__(self, model: Model) -> None:
+        self._ctx = _process_context()
+        self._parent_conn: Any | None = None
+        self._process: mp.Process | None = None
+        self._disabled = False
+        self._start_process(model)
+
+    def start(self, market_info: MarketInfo, budget_s: float) -> bool:
+        response, timed_out = self._request("start", market_info, budget_s)
+        if timed_out:
+            return True
+        if response and response[0] == "error":
+            raise RuntimeError(f"candidate on_start failed: {response[1]}")
+        return False
+
+    def call_on_tick(self, tick: Tick, budget_s: float) -> tuple[Signal, bool]:
+        response, timed_out = self._request("tick", tick, budget_s)
+        if timed_out:
+            return FLAT, True
+        if not response or response[0] != "ok":
+            return FLAT, False
+        return response[1], False
+
+    def finish(self, result: RunResult, budget_s: float) -> None:
+        self._request("finish", result, budget_s)
+
+    def close(self) -> None:
+        if self._parent_conn is not None and self._process is not None and self._process.is_alive():
+            try:
+                self._parent_conn.send(("close", None))
+            except (BrokenPipeError, EOFError, OSError):
+                pass
+            self._process.join(timeout=0.25)
+        self._stop_process()
+
+    def _start_process(self, model: Model) -> None:
+        parent_conn, child_conn = self._ctx.Pipe(duplex=True)
+        process = self._ctx.Process(target=_model_worker_loop, args=(model, child_conn), daemon=True)
+        process.start()
+        child_conn.close()
+        self._parent_conn = parent_conn
+        self._process = process
+
+    def _request(self, command: str, payload: Any, budget_s: float) -> tuple[tuple[str, Any] | None, bool]:
+        if self._disabled:
+            return None, True
+        if self._parent_conn is None or self._process is None or not self._process.is_alive():
+            self._disabled = True
+            return None, True
+        try:
+            self._parent_conn.send((command, payload))
+        except (BrokenPipeError, EOFError, OSError):
+            self._disabled = True
+            return None, True
+        if self._parent_conn.poll(max(0.0, budget_s)):
+            try:
+                return self._parent_conn.recv(), False
+            except (BrokenPipeError, EOFError, OSError):
+                self._disabled = True
+                return None, True
+        self._disabled = True
+        self._stop_process()
+        return None, True
+
+    def _stop_process(self) -> None:
+        process = self._process
+        if process is not None:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=0.5)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=0.5)
+            process.close()
+        if self._parent_conn is not None:
+            self._parent_conn.close()
+        self._process = None
+        self._parent_conn = None
+
+
 def run_model_pair(
     *,
     model: Model,
@@ -115,7 +237,8 @@ def run_model_pair(
         hyperliquid_coin=ticks[0].hyperliquid_coin,
     )
     baseline = baseline_model or CarryThresholdBaseline()
-    model.on_start(market_info)
+    candidate_runner = _ProcessModelRunner(model)
+    candidate_runner.start(market_info, model_budget_s)
     baseline.on_start(market_info)
     candidate_sim = PaperSimulator(starting_capital=starting_capital)
     baseline_sim = PaperSimulator(starting_capital=starting_capital)
@@ -124,16 +247,16 @@ def run_model_pair(
     candidate_timeouts = 0
     baseline_timeouts = 0
     started_ts = time.time()
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="aavebench-model") as executor:
+    try:
         for tick in ticks:
             candidate_row = candidate_sim.advance(tick, candidate_pending)
             baseline_row = baseline_sim.advance(tick, baseline_pending)
 
-            candidate_pending, timed_out = _call_on_tick(executor, model, tick, model_budget_s)
+            candidate_pending, timed_out = _call_on_tick(candidate_runner, tick, model_budget_s)
             if timed_out:
                 candidate_timeouts += 1
                 candidate_sim.timeouts += 1
-            baseline_pending, base_timed_out = _call_on_tick(executor, baseline, tick, model_budget_s)
+            baseline_pending, base_timed_out = _call_on_tick_inline(baseline, tick)
             if base_timed_out:
                 baseline_timeouts += 1
                 baseline_sim.timeouts += 1
@@ -141,60 +264,61 @@ def run_model_pair(
             candidate_row["signal_confidence"] = candidate_pending.confidence
             baseline_row["signal_target_size"] = baseline_pending.target_size
             baseline_row["signal_confidence"] = baseline_pending.confidence
-    candidate_sim.close(ticks[-1])
-    baseline_sim.close(ticks[-1])
-    ended_ts = time.time()
+        candidate_sim.close(ticks[-1])
+        baseline_sim.close(ticks[-1])
+        ended_ts = time.time()
 
-    candidate_attr = candidate_sim.attribution.to_dict()
-    baseline_attr = baseline_sim.attribution.to_dict()
-    candidate_metrics = summarize(
-        candidate_sim.rows,
-        starting_capital=starting_capital,
-        attribution=candidate_attr,
-        turnover=candidate_sim.turnover,
-        n_timeouts=candidate_timeouts,
-    )
-    baseline_metrics = summarize(
-        baseline_sim.rows,
-        starting_capital=starting_capital,
-        attribution=baseline_attr,
-        turnover=baseline_sim.turnover,
-        n_timeouts=baseline_timeouts,
-    )
-    report = build_report(
-        ticks=ticks,
-        market_info=market_info,
-        candidate_name=candidate_name,
-        candidate_metrics=candidate_metrics,
-        candidate_attribution=candidate_attr,
-        baseline_metrics=baseline_metrics,
-        baseline_attribution=baseline_attr,
-        started_ts=started_ts,
-        ended_ts=ended_ts,
-        source=source,
-        command=command,
-    )
-    ticks_to_frame(ticks).to_parquet(out / "ticks.parquet", index=False)
-    pd.DataFrame(candidate_sim.rows).to_parquet(out / "candidate_trace.parquet", index=False)
-    pd.DataFrame(baseline_sim.rows).to_parquet(out / "baseline_trace.parquet", index=False)
-    write_report(out / "report.json", report)
-    try:
-        model.on_finish(result_from_report(report))
-    except Exception:
-        pass
-    return report
+        candidate_attr = candidate_sim.attribution.to_dict()
+        baseline_attr = baseline_sim.attribution.to_dict()
+        candidate_metrics = summarize(
+            candidate_sim.rows,
+            starting_capital=starting_capital,
+            attribution=candidate_attr,
+            turnover=candidate_sim.turnover,
+            n_timeouts=candidate_timeouts,
+        )
+        baseline_metrics = summarize(
+            baseline_sim.rows,
+            starting_capital=starting_capital,
+            attribution=baseline_attr,
+            turnover=baseline_sim.turnover,
+            n_timeouts=baseline_timeouts,
+        )
+        report = build_report(
+            ticks=ticks,
+            market_info=market_info,
+            candidate_name=candidate_name,
+            candidate_metrics=candidate_metrics,
+            candidate_attribution=candidate_attr,
+            baseline_metrics=baseline_metrics,
+            baseline_attribution=baseline_attr,
+            started_ts=started_ts,
+            ended_ts=ended_ts,
+            source=source,
+            command=command,
+        )
+        ticks_to_frame(ticks).to_parquet(out / "ticks.parquet", index=False)
+        pd.DataFrame(candidate_sim.rows).to_parquet(out / "candidate_trace.parquet", index=False)
+        pd.DataFrame(baseline_sim.rows).to_parquet(out / "baseline_trace.parquet", index=False)
+        write_report(out / "report.json", report)
+        candidate_runner.finish(result_from_report(report), model_budget_s)
+        return report
+    finally:
+        candidate_runner.close()
 
 
 def _call_on_tick(
-    executor: ThreadPoolExecutor, model: Model, tick: Tick, budget_s: float
+    runner: _ProcessModelRunner, tick: Tick, budget_s: float
 ) -> tuple[Signal, bool]:
-    future = executor.submit(model.on_tick, tick)
     try:
-        signal = future.result(timeout=budget_s)
-        return normalize_signal(signal), False
-    except TimeoutError:
-        future.cancel()
-        return FLAT, True
+        return runner.call_on_tick(tick, budget_s)
+    except Exception:
+        return FLAT, False
+
+
+def _call_on_tick_inline(model: Model, tick: Tick) -> tuple[Signal, bool]:
+    try:
+        return normalize_signal(model.on_tick(tick)), False
     except Exception:
         return FLAT, False
 

@@ -34,6 +34,7 @@ class ModelSubmission(Model):
 ```
 
 `on_tick` has a 500 ms wall-clock budget. Over-budget ticks are flattened and counted in `timeout_rate`.
+Candidate `on_tick` runs behind a killable process boundary; after a timeout the process is terminated and the model remains flat because its internal state cannot be safely recovered.
 
 Return `Signal(target_size=0.5, confidence=0.7)` to target 50% of starting capital. Return `FLAT`, `None`, or zero to close.
 
@@ -94,6 +95,26 @@ Safe numerical in-memory imports such as `math`, `statistics`, `numpy`, `pandas`
 
 ```bash
 python scripts/scan_submission.py examples/model_submission.py
+```
+
+The scanner is mandatory but not a sandbox. For untrusted candidates, run the official evaluator in a container with network disabled, a read-only filesystem, no privilege escalation, and explicit CPU/memory/process limits. Example:
+
+```bash
+docker run --rm \
+  --network none \
+  --read-only \
+  --pids-limit 128 \
+  --cpus 1 \
+  --memory 1g \
+  --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  -v "$PWD/model_submission.py:/submission/model_submission.py:ro" \
+  -v "$PWD/runs/official:/output:rw" \
+  aave-eth-takehome \
+  --submission /submission/model_submission.py \
+  --data /aavebench/tests/fixtures/recorded_eth_carry.parquet \
+  --duration 1 \
+  --output /output
 ```
 
 ## Official Evaluation

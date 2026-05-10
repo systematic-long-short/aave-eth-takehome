@@ -49,6 +49,17 @@ python scripts/reconcile_report.py \
 
 The official wrapper enforces the scanner and requires the filename `model_submission.py`.
 
+## Isolation Policy
+
+The scanner is required for every submitted `model_submission.py`, but it is not a complete sandbox. Treat candidate code as untrusted. For official review, prefer a two-step flow:
+
+1. collect or choose the tick tape using trusted repo code
+2. evaluate the candidate against that tape in a locked-down container
+
+The candidate evaluation container should run with network disabled, a read-only root filesystem, no privilege escalation, and explicit CPU, memory, pid, and temporary-filesystem limits. Mount the submission read-only and mount only the output directory writable. Do not use `--allow-unsafe` for ranking.
+
+Live collection needs network access to the public Aave and Hyperliquid endpoints. Do not give that same network-enabled process an untrusted candidate unless the surrounding runner provides equivalent network egress controls.
+
 ## Scoring Policy
 
 The primary score is:

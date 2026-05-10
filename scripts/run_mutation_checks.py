@@ -79,7 +79,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         target="candidate signals returned on tick N execute on tick N+1",
         file=Path("src/aavebench/replay.py"),
         before="candidate_row = candidate_sim.advance(tick, candidate_pending)",
-        after="candidate_row = candidate_sim.advance(tick, _call_on_tick(executor, model, tick, model_budget_s)[0])",
+        after="candidate_row = candidate_sim.advance(tick, _call_on_tick(candidate_runner, tick, model_budget_s)[0])",
         pytest_args=("tests/test_replay_and_reports.py::test_run_model_pair_executes_signals_on_next_tick",),
         expected_signals=(
             "test_run_model_pair_executes_signals_on_next_tick",

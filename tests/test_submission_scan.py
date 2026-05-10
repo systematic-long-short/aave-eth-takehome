@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from aavebench.submission_scan import scan_file, scan_source
 
 
@@ -37,3 +39,81 @@ class ModelSubmission(Model):
     assert not result.accepted
     assert "dunder-access" in codes
     assert "blocked-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from pandas import read_parquet\n"
+        "def unsafe(tick):\n    return read_parquet('/tmp/private.parquet')\n",
+        "from operator import attrgetter\n"
+        "def unsafe(tick):\n    return attrgetter('__class__')(tick)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n    return pd.io.parquet.read_parquet('/tmp/private.parquet')\n",
+        "import time\n"
+        "def unsafe(tick):\n    time.sleep(3600)\n",
+        "from time import sleep\n"
+        "def unsafe(tick):\n    sleep(3600)\n",
+        "from numpy import load\n"
+        "def unsafe(tick):\n    return load('/tmp/private.npy')\n",
+        "from polars import scan_parquet\n"
+        "def unsafe(tick):\n    return scan_parquet('/tmp/private.parquet')\n",
+    ],
+)
+def test_direct_and_nested_dangerous_calls_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    assert not result.accepted, result.to_json()
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from aavebench.clients import HyperliquidInfoClient\n",
+        "from aavebench.replay import load_ticks\n",
+        "from aavebench.reporting import build_report\n",
+        "from aavebench.validation import validate_run_artifacts\n",
+        "from aavebench.reconciliation import reconcile\n",
+        "from aavebench import *\n",
+        "import aavebench.clients\n",
+    ],
+)
+def test_aavebench_internal_imports_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-import" in codes
+
+
+def test_aavebench_public_api_imports_remain_allowed() -> None:
+    result = scan_source(
+        """
+from aavebench import CarryThresholdBaseline, FLAT, MarketInfo, Model, RunResult, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_start(self, market_info: MarketInfo) -> None:
+        self.baseline = CarryThresholdBaseline()
+
+    def on_tick(self, tick: Tick):
+        if tick.has_stale_data:
+            return FLAT
+        return Signal(target_size=0.1, confidence=0.2)
+"""
+    )
+    assert result.accepted, result.to_json()

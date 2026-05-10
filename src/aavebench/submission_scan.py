@@ -23,6 +23,16 @@ THIRD_PARTY_ALLOWED = frozenset({
     "ta",
 })
 
+PUBLIC_AAVEBENCH_SYMBOLS = frozenset({
+    "CarryThresholdBaseline",
+    "FLAT",
+    "MarketInfo",
+    "Model",
+    "RunResult",
+    "Signal",
+    "Tick",
+})
+
 STDLIB_ALLOWED = frozenset({
     "__future__",
     "abc",
@@ -121,9 +131,45 @@ BLOCKED_ATTR_PATHS = frozenset({
     "polars.scan_parquet",
     "operator.attrgetter",
     "operator.methodcaller",
+    "time.sleep",
 })
 
 BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
+READER_MODULE_ROOTS = frozenset({"numpy", "pandas", "polars"})
+BLOCKED_READER_NAMES = frozenset({
+    "fromfile",
+    "fromregex",
+    "genfromtxt",
+    "load",
+    "loadtxt",
+    "memmap",
+    "read_clipboard",
+    "read_csv",
+    "read_excel",
+    "read_feather",
+    "read_fwf",
+    "read_gbq",
+    "read_hdf",
+    "read_html",
+    "read_ipc",
+    "read_json",
+    "read_orc",
+    "read_parquet",
+    "read_pickle",
+    "read_sas",
+    "read_spss",
+    "read_sql",
+    "read_sql_query",
+    "read_sql_table",
+    "read_stata",
+    "read_table",
+    "read_xml",
+    "scan_csv",
+    "scan_delta",
+    "scan_ipc",
+    "scan_ndjson",
+    "scan_parquet",
+})
 BLOCKED_ATTR_NAMES = frozenset({
     "absolute",
     "chmod",
@@ -182,7 +228,11 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             self._check_module(alias.name, node)
-            self.import_aliases[alias.asname or alias.name.split(".")[0]] = alias.name.split(".")[0]
+            local_name = alias.asname or alias.name.split(".")[0]
+            if alias.asname:
+                self.import_aliases[local_name] = alias.name
+            else:
+                self.import_aliases[local_name] = alias.name.split(".")[0]
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -190,9 +240,15 @@ class SubmissionScanner(ast.NodeVisitor):
             self._add(node, "blocked-import", "wildcard or relative imports are not allowed")
         else:
             self._check_module(node.module, node)
-            root = node.module.split(".")[0]
             for alias in node.names:
-                self.import_aliases[alias.asname or alias.name] = root
+                resolved = f"{node.module}.{alias.name}"
+                if self._is_blocked_imported_symbol(resolved):
+                    self._add(
+                        node,
+                        "blocked-import",
+                        f"direct import of {resolved} is not allowed",
+                    )
+                self.import_aliases[alias.asname or alias.name] = resolved
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -205,9 +261,10 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         path = self._call_path(node.func)
-        if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_CALL_NAMES:
-            self._add(node, "blocked-call", f"call to {node.func.id} is not allowed")
-        if path in BLOCKED_ATTR_PATHS or any(path.startswith(prefix) for prefix in BLOCKED_ATTR_PREFIXES):
+        raw_name = node.func.id if isinstance(node.func, ast.Name) else ""
+        if raw_name in BLOCKED_CALL_NAMES:
+            self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
+        if self._is_blocked_path(path):
             self._add(node, "blocked-attribute-call", f"call to {path} is not allowed")
         if isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_ATTR_NAMES:
             self._add(node, "blocked-method", f"method {node.func.attr} is not allowed")
@@ -217,7 +274,7 @@ class SubmissionScanner(ast.NodeVisitor):
         if node.attr.startswith("__") and node.attr.endswith("__"):
             self._add(node, "dunder-access", f"dunder attribute {node.attr} is not allowed")
         path = self._attr_path(node)
-        if path in BLOCKED_ATTR_PATHS:
+        if self._is_blocked_path(path):
             self._add(node, "blocked-attribute", f"attribute {path} is not allowed")
         self.generic_visit(node)
 
@@ -247,8 +304,32 @@ class SubmissionScanner(ast.NodeVisitor):
         root = module.split(".")[0]
         if root in BLOCKED_MODULES:
             self._add(node, "blocked-import", f"import of {root} is not allowed")
+        elif root == "aavebench" and module != "aavebench":
+            self._add(
+                node,
+                "blocked-import",
+                "only public symbols may be imported from aavebench",
+            )
         elif root not in ALLOWED_MODULES:
             self._add(node, "unknown-import", f"import of {root} is not on the allowlist")
+
+    def _is_blocked_imported_symbol(self, path: str) -> bool:
+        if path.startswith("aavebench."):
+            parts = path.split(".")
+            return len(parts) != 2 or parts[1] not in PUBLIC_AAVEBENCH_SYMBOLS
+        return self._is_blocked_path(path)
+
+    def _is_blocked_path(self, path: str) -> bool:
+        if not path:
+            return False
+        parts = path.split(".")
+        if path in BLOCKED_ATTR_PATHS or any(path.startswith(prefix) for prefix in BLOCKED_ATTR_PREFIXES):
+            return True
+        if parts[0] in READER_MODULE_ROOTS and any(part in BLOCKED_READER_NAMES for part in parts[1:]):
+            return True
+        if parts[0] == "aavebench" and len(parts) > 1 and parts[1] not in PUBLIC_AAVEBENCH_SYMBOLS:
+            return True
+        return False
 
     def _add(self, node: ast.AST, code: str, message: str) -> None:
         self.findings.append(
@@ -275,7 +356,7 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(node, ast.Attribute):
             return self._attr_path(node)
         if isinstance(node, ast.Name):
-            return node.id
+            return self.import_aliases.get(node.id, node.id)
         return ""
 
 

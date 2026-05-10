@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -54,6 +55,29 @@ def test_run_model_pair_executes_signals_on_next_tick(tmp_path: Path) -> None:
 
     trace = pd.read_parquet(out / "candidate_trace.parquet")
     assert trace["target_size"].tolist()[:3] == [0.0, 1.0, 0.0]
+
+
+def test_sleeping_candidate_is_killed_on_timeout(tmp_path: Path) -> None:
+    class SleepingModel(Model):
+        def on_tick(self, tick: Tick) -> Signal | None:
+            time.sleep(60.0)
+            return Signal(target_size=1.0)
+
+    out = tmp_path / "sleeping"
+    started = time.monotonic()
+    report = run_model_pair(
+        model=SleepingModel(),
+        ticks=[make_tick(0), make_tick(1), make_tick(2)],
+        output_dir=out,
+        candidate_name="sleeping",
+        model_budget_s=0.05,
+    )
+    elapsed = time.monotonic() - started
+
+    trace = pd.read_parquet(out / "candidate_trace.parquet")
+    assert elapsed < 1.0
+    assert report["candidate"]["metrics"]["n_timeouts"] >= 1
+    assert trace["signal_target_size"].tolist() == [0.0, 0.0, 0.0]
 
 
 def test_replay_cli_report_schema_validation_and_reconciliation(tmp_path: Path) -> None:

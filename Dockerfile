@@ -1,5 +1,9 @@
 FROM python:3.11-slim
 
+# This image only provides a non-root evaluator process. It is not, by itself,
+# a sandbox for untrusted submissions. Run it with --network none, --read-only,
+# --pids-limit, --cpus, --memory, --security-opt no-new-privileges, and a
+# bounded tmpfs when evaluating candidate code.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
