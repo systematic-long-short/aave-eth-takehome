@@ -246,15 +246,35 @@ BLOCKED_ATTR_NAMES = frozenset({
     "cwd",
     "dump",
     "expanduser",
+    "fromfile",
+    "get_handle",
     "home",
+    "listdir",
+    "listdrives",
+    "listmounts",
+    "listvolumes",
+    "load",
     "mkdir",
+    "memmap",
     "open",
+    "posix_spawn",
+    "posix_spawnp",
     "read_bytes",
     "read_text",
+    "remove",
+    "removedirs",
     "rename",
     "replace",
-    "resolve",
     "rmdir",
+    "spawnl",
+    "spawnle",
+    "spawnlp",
+    "spawnlpe",
+    "spawnv",
+    "spawnve",
+    "spawnvp",
+    "spawnvpe",
+    "resolve",
     "to_csv",
     "to_excel",
     "to_feather",
@@ -370,6 +390,8 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if self._is_dunder_name(node.attr):
             self._add(node, "dunder-access", f"dunder attribute {node.attr} is not allowed")
+        elif self._is_private_name(node.attr):
+            self._add(node, "private-attribute", f"private attribute {node.attr} is not allowed")
         path = self._attr_path(node)
         if self._is_blocked_path(path):
             self._add(node, "blocked-attribute", f"attribute {path} is not allowed")
@@ -453,6 +475,9 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _is_dunder_name(self, name: str) -> bool:
         return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+    def _is_private_name(self, name: str) -> bool:
+        return name.startswith("_")
 
     def _has_blocked_prefix(self, parts: list[str]) -> bool:
         for prefix in BLOCKED_PATH_PREFIXES:

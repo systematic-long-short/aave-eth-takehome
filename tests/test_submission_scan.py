@@ -76,6 +76,42 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import random\n"
+        "def unsafe(tick):\n"
+        "    return random._os.posix_spawn('/bin/true', ['/bin/true'], {})\n",
+        "import random\n"
+        "def unsafe(tick):\n"
+        "    return random._os.spawnlp(0, 'sh', 'sh')\n",
+        "import random\n"
+        "def unsafe(tick):\n"
+        "    return random._os.listdir('/')\n",
+        "import random\n"
+        "def unsafe(tick):\n"
+        "    return random._os.remove('/tmp/aavebench_audit_probe')\n",
+        "import dataclasses\n"
+        "def unsafe(tick):\n"
+        "    return dataclasses._sys.modules\n",
+    ],
+)
+def test_stdlib_private_bridge_attributes_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "private-attribute" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "from pandas import read_parquet\n"
         "def unsafe(tick):\n    return read_parquet('/tmp/private.parquet')\n",
         "from operator import attrgetter\n"
@@ -274,6 +310,50 @@ class ModelSubmission(Model):
     ],
 )
 def test_assigned_library_alias_file_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = {'n': np}\n"
+        "    return libs['n'].load('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = {'n': np}\n"
+        "    return libs['n'].fromfile('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = [np]\n"
+        "    return libs[0].memmap('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    n, = (np,)\n"
+        "    return n.load('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return (n := np).load('/etc/passwd')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    libs = {'p': pd}\n"
+        "    return libs['p'].io.common.get_handle('/etc/passwd', 'r')\n",
+    ],
+)
+def test_hidden_root_file_api_leaves_are_rejected(snippet: str) -> None:
     result = scan_source(
         f"""
 from aavebench import Model, Signal, Tick
