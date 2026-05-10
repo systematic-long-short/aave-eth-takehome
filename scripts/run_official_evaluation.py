@@ -1,0 +1,59 @@
+#!/usr/bin/env python
+"""Official evaluator wrapper for a one-file candidate submission."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from aavebench.clients import AaveV3Client, HyperliquidInfoClient  # noqa: E402
+from aavebench.marketdata import collect_live_ticks  # noqa: E402
+from aavebench.replay import load_model, load_ticks, run_model_pair  # noqa: E402
+from aavebench.submission_scan import scan_file  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--submission", required=True)
+    parser.add_argument("--class", dest="class_name", default="ModelSubmission")
+    parser.add_argument("--duration", type=float, default=3600.0)
+    parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--output", "--output-dir", dest="output_dir", default="runs/official")
+    parser.add_argument("--data", default=None)
+    parser.add_argument("--starting-capital", type=float, default=1000.0)
+    parser.add_argument("--allow-unsafe", action="store_true")
+    args = parser.parse_args(argv)
+
+    scan = scan_file(args.submission, enforce_filename=True)
+    if not scan.accepted and not args.allow_unsafe:
+        print(scan.to_json(), file=sys.stderr)
+        return 2
+    model = load_model(args.submission, class_name=args.class_name)
+    ticks = load_ticks(args.data) if args.data else collect_live_ticks(
+        duration_s=args.duration,
+        interval_s=args.interval,
+        aave_client=AaveV3Client(),
+        hyperliquid_client=HyperliquidInfoClient(),
+    )
+    report = run_model_pair(
+        model=model,
+        ticks=ticks,
+        output_dir=args.output_dir,
+        candidate_name=f"{Path(args.submission).name}:{args.class_name}",
+        starting_capital=args.starting_capital,
+        source="replay" if args.data else "live",
+        command=sys.argv,
+    )
+    print(json.dumps({"report": str(Path(args.output_dir) / "report.json"), "primary_score": report["candidate"]["metrics"]["primary_score"]}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
