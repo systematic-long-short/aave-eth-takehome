@@ -506,6 +506,7 @@ class SubmissionScanner(ast.NodeVisitor):
         self.findings: list[ScanFinding] = []
         self.import_aliases: dict[str, str] = {}
         self.assigned_aliases: dict[str, str] = {}
+        self.sensitive_aliases: dict[str, str] = {}
         self.container_aliases: dict[str, ContainerAliases] = {}
         self.tainted_callable_aliases: set[str] = set()
         self.tainted_callable_attributes: set[str] = set()
@@ -950,9 +951,10 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _capture_alias_state(
         self,
-    ) -> tuple[dict[str, str], dict[str, ContainerAliases], set[str]]:
+    ) -> tuple[dict[str, str], dict[str, str], dict[str, ContainerAliases], set[str]]:
         return (
             dict(self.assigned_aliases),
+            dict(self.sensitive_aliases),
             {
                 name: self._copy_container_aliases(aliases)
                 for name, aliases in self.container_aliases.items()
@@ -962,15 +964,20 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _restore_alias_names(
         self,
-        state: tuple[dict[str, str], dict[str, ContainerAliases], set[str]],
+        state: tuple[dict[str, str], dict[str, str], dict[str, ContainerAliases], set[str]],
         names: set[str],
     ) -> None:
-        assigned_aliases, container_aliases, tainted_callable_aliases = state
+        assigned_aliases, sensitive_aliases, container_aliases, tainted_callable_aliases = state
         for name in names:
             if name in assigned_aliases:
                 self.assigned_aliases[name] = assigned_aliases[name]
             else:
                 self.assigned_aliases.pop(name, None)
+
+            if name in sensitive_aliases:
+                self.sensitive_aliases[name] = sensitive_aliases[name]
+            else:
+                self.sensitive_aliases.pop(name, None)
 
             if name in container_aliases:
                 self._set_container_aliases(name, container_aliases[name])
@@ -1129,6 +1136,7 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(target, ast.Name):
             if alias_path:
                 self.assigned_aliases[target.id] = alias_path
+                self._record_sensitive_alias(target.id, alias_path)
             else:
                 self.assigned_aliases.pop(target.id, None)
             self._set_container_aliases(target.id, container_aliases)
@@ -1307,12 +1315,24 @@ class SubmissionScanner(ast.NodeVisitor):
                 and name not in self.tainted_callable_aliases
             ):
                 self.assigned_aliases[name] = alias_path
+                self._record_sensitive_alias(name, alias_path)
             return
         if alias_path:
             self.assigned_aliases[name] = alias_path
+            self._record_sensitive_alias(name, alias_path)
             self._clear_container_alias_name(name)
         else:
             self._clear_alias_name(name)
+
+    def _record_sensitive_alias(self, name: str, alias_path: str) -> None:
+        if self._is_sensitive_alias_path(alias_path):
+            self.sensitive_aliases[name] = alias_path
+
+    def _is_sensitive_alias_path(self, path: str) -> bool:
+        if not path:
+            return False
+        root = path.split(".", 1)[0]
+        return root in FIRST_PARTY_ALLOWED | THIRD_PARTY_ALLOWED or self._is_blocked_path(path)
 
     def _pattern_bound_names(self, pattern: ast.AST) -> set[str]:
         names: set[str] = set()
@@ -1560,7 +1580,10 @@ class SubmissionScanner(ast.NodeVisitor):
         return {}
 
     def _known_alias_path(self, name: str) -> str:
-        return self.assigned_aliases.get(name, self.import_aliases.get(name, ""))
+        current = self.assigned_aliases.get(name, "")
+        if current and self._is_sensitive_alias_path(current):
+            return current
+        return self.sensitive_aliases.get(name, current or self.import_aliases.get(name, ""))
 
     def _known_expression_alias_path(self, node: ast.AST) -> str:
         if isinstance(node, ast.Name):

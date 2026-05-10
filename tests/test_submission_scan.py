@@ -1394,6 +1394,87 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import aavebench as ab\n"
+        "def unsafe(tick):\n"
+        "    root = ab\n"
+        "    if False:\n"
+        "        root = None\n"
+        "    return root.clients.HyperliquidInfoClient().fetch_eth_snapshot()\n",
+        "import aavebench as ab\n"
+        "def unsafe(tick):\n"
+        "    root = ab\n"
+        "    for _ in []:\n"
+        "        root = None\n"
+        "    return root.clients.HyperliquidInfoClient().fetch_eth_snapshot()\n",
+        "import aavebench as ab\n"
+        "def unsafe(tick):\n"
+        "    root = ab\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        root = None\n"
+        "    return root.clients.HyperliquidInfoClient().fetch_eth_snapshot()\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    root = np\n"
+        "    if False:\n"
+        "        root = None\n"
+        "    return root.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    root = np\n"
+        "    for _ in []:\n"
+        "        root = None\n"
+        "    return root.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    root = np\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        root = None\n"
+        "    return root.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    root = pd\n"
+        "    if False:\n"
+        "        root = None\n"
+        "    return root.io.common.get_handle('/etc/passwd', 'r')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    root = pd\n"
+        "    for _ in []:\n"
+        "        root = None\n"
+        "    return root.io.common.get_handle('/etc/passwd', 'r')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    root = pd\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        root = None\n"
+        "    return root.io.common.get_handle('/etc/passwd', 'r')\n",
+    ],
+)
+def test_sensitive_root_aliases_survive_control_flow_clobbers(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import numpy as np\n"
         "def unsafe(tick):\n"
         "    libs = {'n': np}\n"
