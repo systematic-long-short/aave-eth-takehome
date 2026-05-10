@@ -516,6 +516,69 @@ class ModelSubmission(Model):
     assert result.accepted, result.to_json()
 
 
+def test_typing_safe_imports_remain_allowed() -> None:
+    result = scan_source(
+        """
+import typing
+from typing import Any, Sequence
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick) -> Signal:
+        values: Sequence[float] = [tick.weth_supply_apy]
+        metadata: dict[str, Any] = {"hint": typing.Optional[float]}
+        return Signal(target_size=float(values[0]) if metadata else 0.0)
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import typing\n"
+        "def probe(value: \"__import__('os').system('id')\") -> None:\n"
+        "    return None\n"
+        "def unsafe(tick):\n"
+        "    return typing.get_type_hints(probe)\n",
+        "from typing import get_type_hints as hints\n"
+        "def probe(value: \"open('/etc/passwd').read()\") -> None:\n"
+        "    return None\n"
+        "def unsafe(tick):\n"
+        "    return hints(probe)\n",
+        "import calendar\n"
+        "import typing as t\n"
+        "def probe(value: \"calendar.sys.modules['os'].system('id')\") -> None:\n"
+        "    return None\n"
+        "def unsafe(tick):\n"
+        "    return t.get_type_hints(probe)\n",
+        "import typing\n"
+        "def unsafe(tick):\n"
+        "    return typing.evaluate_forward_ref(\n"
+        "        typing.ForwardRef(\"eval('1 + 1')\"), globals=None, locals=None\n"
+        "    )\n",
+        "from typing import ForwardRef as FR\n"
+        "def unsafe(tick):\n"
+        "    ref = FR(\"__import__('subprocess').Popen(['id'])\")\n"
+        "    return ref._evaluate({}, {}, frozenset())\n",
+    ],
+)
+def test_typing_annotation_evaluation_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-import", "blocked-attribute", "blocked-attribute-call", "blocked-reference"}
+
+
 @pytest.mark.parametrize(
     "snippet",
     [

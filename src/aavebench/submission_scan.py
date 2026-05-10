@@ -135,6 +135,9 @@ BLOCKED_ATTR_PATHS = frozenset({
     "operator.methodcaller",
     "string.Formatter",
     "time.sleep",
+    "typing.ForwardRef",
+    "typing.evaluate_forward_ref",
+    "typing.get_type_hints",
 })
 
 BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
