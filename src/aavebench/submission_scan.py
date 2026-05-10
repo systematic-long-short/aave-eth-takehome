@@ -531,6 +531,7 @@ class SubmissionScanner(ast.NodeVisitor):
         dynamic_target = self._blocked_dynamic_call_target(node.func)
         indirect_dynamic_target = self._blocked_indirect_call_dispatch(node)
         tainted_callable_target = self._tainted_callable_target(node.func)
+        lambda_callback_target = self._blocked_lambda_callback_dispatch(node)
         tainted_callback_target = self._blocked_higher_order_callback_dispatch(node)
         if raw_name in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
@@ -559,6 +560,12 @@ class SubmissionScanner(ast.NodeVisitor):
                 node,
                 "dynamic-call",
                 f"tainted callable alias {tainted_callable_target} is not allowed",
+            )
+        if lambda_callback_target:
+            self._add(
+                node,
+                "dynamic-call",
+                f"dynamic callable lambda argument {lambda_callback_target} is not allowed",
             )
         if tainted_callback_target:
             self._add(
@@ -1266,18 +1273,67 @@ class SubmissionScanner(ast.NodeVisitor):
             return f"{path}({target})"
         return ""
 
+    def _blocked_lambda_callback_dispatch(self, node: ast.Call) -> str:
+        if not isinstance(node.func, ast.Lambda):
+            return ""
+        invoked_parameters = self._lambda_invoked_parameters(node.func)
+        if not invoked_parameters:
+            return ""
+
+        positional_parameters = [
+            arg.arg for arg in (*node.func.args.posonlyargs, *node.func.args.args)
+        ]
+        for index, argument in enumerate(node.args):
+            if index >= len(positional_parameters):
+                continue
+            parameter = positional_parameters[index]
+            if parameter not in invoked_parameters:
+                continue
+            target = self._tainted_callable_source(argument)
+            if target:
+                return f"{parameter}={target}"
+
+        for keyword in node.keywords:
+            if keyword.arg not in invoked_parameters:
+                continue
+            target = self._tainted_callable_source(keyword.value)
+            if target:
+                return f"{keyword.arg}={target}"
+        return ""
+
+    def _lambda_invoked_parameters(self, node: ast.Lambda) -> set[str]:
+        parameter_names = {
+            arg.arg
+            for arg in (
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            )
+        }
+        if node.args.vararg is not None:
+            parameter_names.add(node.args.vararg.arg)
+        if node.args.kwarg is not None:
+            parameter_names.add(node.args.kwarg.arg)
+
+        invoked: set[str] = set()
+        for child in ast.walk(node.body):
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
+                if child.func.id in parameter_names:
+                    invoked.add(child.func.id)
+        return invoked
+
     def _blocked_higher_order_callback_dispatch(self, node: ast.Call) -> str:
         path = self._call_path(node.func)
         for index in HIGHER_ORDER_CALLBACK_POSITIONS.get(path, ()):
             if len(node.args) <= index:
                 continue
-            target = self._tainted_callable_target(node.args[index])
+            target = self._tainted_callable_source(node.args[index])
             if target:
                 return f"{path}({target})"
         keyword_names = HIGHER_ORDER_KEYWORD_CALLBACKS.get(path, frozenset())
         for keyword in node.keywords:
             if keyword.arg in keyword_names:
-                target = self._tainted_callable_target(keyword.value)
+                target = self._tainted_callable_source(keyword.value)
                 if target:
                     return f"{path}({keyword.arg}={target})"
         return ""

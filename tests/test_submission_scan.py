@@ -944,6 +944,69 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return (lambda fn: fn(0.25))(dispatch['score'])\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return (lambda fn: fn(0.25))(dispatch.get('score'))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return (lambda fn: fn(0.25))(next(iter(dispatch.values())))\n",
+    ],
+)
+def test_dynamic_callable_lambda_iife_arguments_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return list(map(dispatch['score'], [0.25]))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return list(map(dispatch.get('score'), [0.25]))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return list(map(next(iter(dispatch.values())), [0.25]))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return sorted([0.25], key=dispatch.get('score'))\n",
+    ],
+)
+def test_direct_dynamic_callable_higher_order_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import operator\n"
         "def unsafe(tick):\n"
         "    dispatch = {'score': lambda value: value}\n"
