@@ -110,6 +110,7 @@ BLOCKED_CALL_NAMES = frozenset({
     "getattr",
     "globals",
     "hasattr",
+    "help",
     "input",
     "locals",
     "open",
@@ -480,6 +481,7 @@ BLOCKED_SUBSCRIPT_CALL_KEYS = frozenset({
     "exec",
     "fork",
     "getenv",
+    "help",
     "getpid",
     "getppid",
     "kill",
@@ -1853,6 +1855,8 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _tainted_callable_source(self, node: ast.AST | None) -> str:
         if isinstance(node, ast.Name):
+            if node.id in BLOCKED_CALL_NAMES:
+                return node.id
             if node.id in self.tainted_callable_aliases:
                 return node.id
             return ""

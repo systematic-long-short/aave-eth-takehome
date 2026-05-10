@@ -803,6 +803,62 @@ class ModelSubmission(Model):
 
 
 @pytest.mark.parametrize(
+    ("snippet", "expected_code"),
+    [
+        (
+            "def unsafe(tick):\n"
+            "    return help(tick)\n",
+            "blocked-call",
+        ),
+        (
+            "def unsafe(tick):\n"
+            "    h = help\n"
+            "    return h(tick)\n",
+            "dynamic-call",
+        ),
+        (
+            "def unsafe(tick):\n"
+            "    return (h := help)(tick)\n",
+            "dynamic-call",
+        ),
+        (
+            "def unsafe(tick):\n"
+            "    dispatch = {'help': help}\n"
+            "    return dispatch['help'](tick)\n",
+            "blocked-subscript-call",
+        ),
+        (
+            "def unsafe(tick):\n"
+            "    return list(map(help, [tick]))\n",
+            "dynamic-call",
+        ),
+        (
+            "def unsafe(tick):\n"
+            "    match {'fn': help}:\n"
+            "        case {'fn': h}:\n"
+            "            return h(tick)\n"
+            "    return None\n",
+            "dynamic-call",
+        ),
+    ],
+)
+def test_help_builtin_routes_are_rejected(snippet: str, expected_code: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert expected_code in codes
+
+
+@pytest.mark.parametrize(
     "snippet",
     [
         'def unsafe(tick):\n'
