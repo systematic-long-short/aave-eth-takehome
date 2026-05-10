@@ -198,6 +198,12 @@ HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS = {
     "pipe": frozenset({"func"}),
     "sort": frozenset({"key"}),
 }
+PANDAS_STRING_DISPATCH_METHODS = frozenset({
+    "agg",
+    "apply",
+    "pipe",
+    "transform",
+})
 BLOCKED_PATH_PREFIXES = (
     "numpy.f2py",
     "numpy.lib",
@@ -458,6 +464,12 @@ BLOCKED_ATTR_NAME_PREFIXES = (
     "tb_",
     "to_",
 )
+BLOCKED_CALLBACK_PATH_LEAVES = (
+    frozenset(path.rsplit(".", 1)[-1] for path in BLOCKED_ATTR_PATHS)
+    | frozenset(suffix.rsplit(".", 1)[-1] for suffix in BLOCKED_HELPER_PATH_SUFFIXES)
+    | BLOCKED_HELPER_PATH_LEAVES
+    | BLOCKED_READER_NAMES
+)
 BLOCKED_SUBSCRIPT_CALL_KEYS = frozenset({
     "__import__",
     "chmod",
@@ -627,6 +639,7 @@ class SubmissionScanner(ast.NodeVisitor):
         tainted_callable_target = self._tainted_callable_target(node.func)
         lambda_callback_target = self._blocked_lambda_callback_dispatch(node)
         tainted_callback_target = self._blocked_higher_order_callback_dispatch(node)
+        string_callback_target = self._blocked_higher_order_string_callback_dispatch(node)
         if raw_name in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
         if self._is_blocked_path(path):
@@ -666,6 +679,12 @@ class SubmissionScanner(ast.NodeVisitor):
                 node,
                 "dynamic-call",
                 f"tainted callable callback {tainted_callback_target} is not allowed",
+            )
+        if string_callback_target:
+            self._add(
+                node,
+                "blocked-string-callback",
+                f"string callback {string_callback_target} is not allowed",
             )
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in BLOCKED_CALL_NAMES:
@@ -1933,6 +1952,75 @@ class SubmissionScanner(ast.NodeVisitor):
                     if target:
                         return f"{method_path}({keyword.arg}={target})"
         return ""
+
+    def _blocked_higher_order_string_callback_dispatch(self, node: ast.Call) -> str:
+        if not isinstance(node.func, ast.Attribute):
+            return ""
+        method_name = node.func.attr
+        if method_name not in PANDAS_STRING_DISPATCH_METHODS:
+            return ""
+
+        method_path = self._call_path(node.func) or method_name
+        for index in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS.get(method_name, ()):
+            if len(node.args) <= index:
+                continue
+            blocked_callback = self._blocked_literal_string_callback(node.args[index])
+            if blocked_callback:
+                return f"{method_path}({blocked_callback})"
+
+        method_keyword_names = HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS.get(
+            method_name,
+            frozenset(),
+        )
+        for keyword in node.keywords:
+            if keyword.arg not in method_keyword_names:
+                continue
+            blocked_callback = self._blocked_literal_string_callback(keyword.value)
+            if blocked_callback:
+                return f"{method_path}({keyword.arg}={blocked_callback})"
+        return ""
+
+    def _blocked_literal_string_callback(self, node: ast.AST) -> str:
+        for callback_name in self._literal_callback_strings(node):
+            if self._is_blocked_string_callback_name(callback_name):
+                return repr(callback_name)
+        return ""
+
+    def _literal_callback_strings(self, node: ast.AST) -> tuple[str, ...]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return (node.value,)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            callback_names: list[str] = []
+            for item in node.elts:
+                callback_names.extend(self._literal_callback_strings(item))
+            return tuple(callback_names)
+        if isinstance(node, ast.Dict):
+            callback_names = []
+            for value in node.values:
+                callback_names.extend(self._literal_callback_strings(value))
+            return tuple(callback_names)
+        if isinstance(node, ast.NamedExpr):
+            return self._literal_callback_strings(node.value)
+        return ()
+
+    def _is_blocked_string_callback_name(self, name: str) -> bool:
+        if not name:
+            return False
+        parts = name.split(".")
+        leaf = parts[-1]
+        if any(self._is_dunder_name(part) or self._is_private_name(part) for part in parts):
+            return True
+        if leaf in BLOCKED_CALL_NAMES or leaf in BLOCKED_CALLBACK_PATH_LEAVES:
+            return True
+        if self._is_blocked_attr_name(leaf) or self._is_blocked_reader_writer_leaf(leaf):
+            return True
+        if self._is_blocked_path(name):
+            return True
+        return (
+            self._has_blocked_helper_suffix(parts)
+            or self._has_blocked_prefix(parts)
+            or self._has_blocked_segment(parts)
+        )
 
     def _is_statically_safe_callable_path(self, path: str) -> bool:
         if not path:

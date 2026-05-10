@@ -1402,6 +1402,59 @@ class ModelSubmission(Model):
     assert "dynamic-call" in codes
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.Series([1]).agg('to_json', path_or_buf='/tmp/aavebench_probe.json')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).apply(\n"
+        "        'to_json', path_or_buf='/tmp/aavebench_probe.json'\n"
+        "    )\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.Series([1]).transform('to_pickle', path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).pipe('to_pickle', path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).agg('query', expr='x == 1')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).apply('eval', expr='x + 1')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.Series([1]).agg(['sum', 'to_json'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).transform(('abs', 'eval'))\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).agg({'x': 'to_pickle'})\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).apply({'x': ['sum', 'query']})\n",
+    ],
+)
+def test_pandas_blocked_string_method_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-string-callback" in codes
+
+
 def test_statically_safe_pandas_method_callback_remains_allowed() -> None:
     result = scan_source(
         """
@@ -1415,6 +1468,24 @@ class ModelSubmission(Model):
         series = pd.Series([tick.weth_supply_apy])
         score = series.apply(dispatch["score"]).mean()
         return Signal(target_size=float(score))
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+def test_statically_safe_pandas_string_method_callbacks_remain_allowed() -> None:
+    result = scan_source(
+        """
+import pandas as pd
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        series = pd.Series([tick.weth_supply_apy])
+        score = series.agg("sum")
+        transformed = series.transform("abs")
+        grouped = pd.DataFrame({"x": [tick.weth_supply_apy]}).agg({"x": ["sum", "mean"]})
+        return Signal(target_size=float(score + transformed.mean() + grouped.iloc[0, 0]))
 """
     )
     assert result.accepted, result.to_json()
