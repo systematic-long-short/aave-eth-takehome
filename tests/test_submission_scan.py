@@ -114,6 +114,34 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        'def unsafe(tick):\n'
+        '    return __builtins__.eval("__import__(\'os\').system(\'id\')")\n',
+        "def unsafe(tick):\n"
+        "    return __builtins__.exec('x = 1')\n",
+        "def unsafe(tick):\n"
+        "    return __builtins__.getattr(__builtins__, '__import__')('os')\n",
+    ],
+)
+def test_builtins_proxy_dynamic_execution_is_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-call" in codes
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-reference"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import numpy as np\n"
         "def unsafe(tick):\n"
         "    return np.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
@@ -129,6 +157,33 @@ class ModelSubmission(Model):
     ],
 )
 def test_numerical_library_file_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.array([1]).tofile('/tmp/leak.bin')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.array([1]).dump('/tmp/leak.pkl')\n",
+    ],
+)
+def test_ndarray_filesystem_methods_are_rejected(snippet: str) -> None:
     result = scan_source(
         f"""
 from aavebench import Model, Signal, Tick

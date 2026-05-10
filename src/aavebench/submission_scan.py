@@ -142,8 +142,10 @@ BLOCKED_PATH_PREFIXES = (
     "pandas.io.common",
 )
 BLOCKED_PATH_SEGMENTS = frozenset({
+    "__builtins__",
     "client",
     "connection",
+    "dump",
     "environ",
     "execv",
     "execve",
@@ -169,6 +171,7 @@ BLOCKED_PATH_SEGMENTS = frozenset({
     "spawn",
     "subprocess",
     "system",
+    "tofile",
     "urllib",
     "urlopen",
     "urlretrieve",
@@ -233,6 +236,7 @@ BLOCKED_ATTR_NAMES = frozenset({
     "chmod",
     "chown",
     "cwd",
+    "dump",
     "expanduser",
     "home",
     "mkdir",
@@ -253,6 +257,7 @@ BLOCKED_ATTR_NAMES = frozenset({
     "to_pickle",
     "to_sql",
     "to_stata",
+    "tofile",
     "touch",
     "unlink",
     "write_bytes",
@@ -331,8 +336,11 @@ class SubmissionScanner(ast.NodeVisitor):
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
         if self._is_blocked_path(path):
             self._add(node, "blocked-attribute-call", f"call to {path} is not allowed")
-        if isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_ATTR_NAMES:
-            self._add(node, "blocked-method", f"method {node.func.attr} is not allowed")
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr in BLOCKED_CALL_NAMES:
+                self._add(node, "blocked-call", f"call to {node.func.attr} is not allowed")
+            if node.func.attr in BLOCKED_ATTR_NAMES:
+                self._add(node, "blocked-method", f"method {node.func.attr} is not allowed")
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
