@@ -393,6 +393,12 @@ BLOCKED_ATTR_NAMES = frozenset({
     "write_text",
 }) | BLOCKED_LOADER_METHODS
 BLOCKED_ATTR_NAME_PREFIXES = (
+    "ag_",
+    "co_",
+    "cr_",
+    "f_",
+    "gi_",
+    "tb_",
     "to_",
 )
 BLOCKED_SUBSCRIPT_CALL_KEYS = frozenset({
@@ -508,6 +514,7 @@ class SubmissionScanner(ast.NodeVisitor):
         path = self._call_path(node.func)
         raw_name = node.func.id if isinstance(node.func, ast.Name) else ""
         subscript_key = self._blocked_subscript_call_key(node.func)
+        dynamic_target = self._blocked_dynamic_call_target(node.func)
         if raw_name in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
         if self._is_blocked_path(path):
@@ -517,6 +524,12 @@ class SubmissionScanner(ast.NodeVisitor):
                 node,
                 "blocked-subscript-call",
                 f"subscript call to {subscript_key} is not allowed",
+            )
+        if dynamic_target:
+            self._add(
+                node,
+                "dynamic-call",
+                f"dynamic callable target from {dynamic_target} is not allowed",
             )
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in BLOCKED_CALL_NAMES:
@@ -1109,7 +1122,65 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._resolve_name(node.id)
         if isinstance(node, ast.Subscript):
             return self._known_subscript_alias_path(node)
+        if isinstance(node, ast.Call):
+            return self._known_get_call_alias_path(node)
         return ""
+
+    def _blocked_dynamic_call_target(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Subscript):
+            path = self._known_subscript_alias_path(node)
+            if self._is_statically_safe_callable_path(path):
+                return ""
+            key = self._subscript_string_key(node.slice)
+            if key:
+                return f"subscript key {key!r}"
+            return "subscript dispatch"
+        if isinstance(node, ast.Call) and self._is_get_dispatch_call(node):
+            path = self._known_get_call_alias_path(node)
+            if self._is_statically_safe_callable_path(path):
+                return ""
+            key = self._get_call_key(node)
+            if key is not None:
+                return f".get({key!r})"
+            return ".get(...)"
+        return ""
+
+    def _is_statically_safe_callable_path(self, path: str) -> bool:
+        if not path:
+            return False
+        leaf = path.rsplit(".", 1)[-1]
+        return (
+            leaf not in BLOCKED_CALL_NAMES
+            and not self._is_blocked_attr_name(leaf)
+            and not self._is_blocked_path(path)
+        )
+
+    def _is_get_dispatch_call(self, node: ast.Call) -> bool:
+        return isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+
+    def _known_get_call_alias_path(self, node: ast.Call) -> str:
+        if not self._is_get_dispatch_call(node) or not node.args:
+            return ""
+        key = self._get_call_key(node)
+        if key is None:
+            return ""
+        get_func = node.func
+        if not isinstance(get_func, ast.Attribute):
+            return ""
+        container = self._expression_container_aliases(get_func.value)
+        if not container:
+            container = self._container_alias_paths(get_func.value)
+        entry = container.get(key)
+        if isinstance(entry, str):
+            return entry
+        if entry is None and len(node.args) >= 2:
+            return self._assignment_alias_path(node.args[1])
+        return ""
+
+    def _get_call_key(self, node: ast.Call) -> int | str | None:
+        if not node.args:
+            return None
+        return self._literal_subscript_key(node.args[0])
 
     def _blocked_subscript_call_key(self, node: ast.AST) -> str:
         if not isinstance(node, ast.Subscript):

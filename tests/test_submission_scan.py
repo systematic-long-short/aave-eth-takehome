@@ -784,6 +784,71 @@ class ModelSubmission(Model):
 
 
 @pytest.mark.parametrize(
+    ("builtin_name", "payload"),
+    [
+        ("eval", "\"__import__('os').system('id')\""),
+        ("open", "'/etc/passwd'"),
+    ],
+)
+def test_generator_frame_builtins_recovery_is_rejected(
+    builtin_name: str,
+    payload: str,
+) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+
+def unsafe(tick):
+    return (x for x in ()).gi_frame.f_builtins.get({builtin_name!r})({payload})
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-attribute" in codes
+    assert "dynamic-call" in codes
+
+
+def test_dynamic_dict_get_callable_dispatch_is_rejected() -> None:
+    result = scan_source(
+        """
+from aavebench import Model, Signal, Tick
+
+def unsafe(tick):
+    dispatch = {"score": lambda value: value}
+    return dispatch.get("score")(1)
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+def test_dict_get_value_access_remains_allowed() -> None:
+    result = scan_source(
+        """
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        values = {"target": 0.1}
+        target = values.get("target", 0.0)
+        return Signal(target_size=target)
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+@pytest.mark.parametrize(
     "snippet",
     [
         "import numpy as np\n"
