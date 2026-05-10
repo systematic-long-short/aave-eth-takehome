@@ -1595,6 +1595,25 @@ class ModelSubmission(Model):
         "    return pd.DataFrame({'x': [1]}).pipe(name, path='/tmp/aavebench_probe.pkl')\n",
         "import pandas as pd\n"
         "def unsafe(tick):\n"
+        "    suffix = 'pickle' if tick.sequence >= 0 else 'json'\n"
+        "    name = 'to_' + suffix\n"
+        "    return pd.DataFrame({'x': [1]}).agg(name, path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).aggregate(\n"
+        "        f\"to_{'pickle' if tick.sequence >= 0 else 'json'}\",\n"
+        "        path='/tmp/aavebench_probe.pkl',\n"
+        "    )\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    callback = 'to_' + ('pickle' if tick.sequence >= 0 else 'json')\n"
+        "    return pd.DataFrame({'x': [1]}).transform(callback, path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    callback = 'to_pickle' if tick.sequence >= 0 else 'to_json'\n"
+        "    return pd.DataFrame({'x': [1]}).apply(callback, path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
         "    return pd.DataFrame({'x': [1]}).apply((name := 'query'), expr='x == 1')\n",
         "import pandas as pd\n"
         "def unsafe(tick, name='to_csv'):\n"
@@ -1697,6 +1716,19 @@ from aavebench import Model, Signal, Tick
         "    pipe = pd.DataFrame({'x': [1]}).pipe\n"
         "    callback = 'to_' + 'pickle'\n"
         "    return pipe(callback, path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    agg = pd.DataFrame({'x': [1]}).agg\n"
+        "    suffix = 'pickle' if tick.sequence >= 0 else 'json'\n"
+        "    callback = 'to_' + suffix\n"
+        "    return agg(callback, path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    aggregate = pd.DataFrame({'x': [1]}).aggregate\n"
+        "    return aggregate(\n"
+        "        f\"to_{'pickle' if tick.sequence >= 0 else 'json'}\",\n"
+        "        path='/tmp/aavebench_probe.pkl',\n"
+        "    )\n",
     ],
 )
 def test_pandas_bound_method_string_callbacks_are_rejected(snippet: str) -> None:

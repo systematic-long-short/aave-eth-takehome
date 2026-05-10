@@ -182,6 +182,7 @@ HIGHER_ORDER_CALLBACK_POSITIONS = {
     "functools.reduce": (0,),
 }
 HIGHER_ORDER_METHOD_CALLBACK_POSITIONS = {
+    "aggregate": (0,),
     "apply": (0,),
     "map": (0,),
     "agg": (0,),
@@ -204,6 +205,7 @@ HIGHER_ORDER_KEYWORD_CALLBACKS = {
     "sorted": frozenset({"key"}),
 }
 HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS = {
+    "aggregate": frozenset({"func"}),
     "apply": frozenset({"func"}),
     "map": frozenset({"arg", "func"}),
     "agg": frozenset({"func"}),
@@ -213,7 +215,9 @@ HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS = {
 }
 PANDAS_STRING_DISPATCH_METHODS = frozenset({
     "agg",
+    "aggregate",
     "apply",
+    "map",
     "pipe",
     "transform",
 })
@@ -2188,7 +2192,7 @@ class SubmissionScanner(ast.NodeVisitor):
         for index in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS.get(method_name, ()):
             if len(node.args) <= index:
                 continue
-            blocked_callback = self._blocked_string_callback(node.args[index])
+            blocked_callback = self._unsafe_pandas_string_dispatch_callback(node.args[index])
             if blocked_callback:
                 return f"{method_path}({blocked_callback})"
 
@@ -2199,7 +2203,7 @@ class SubmissionScanner(ast.NodeVisitor):
         for keyword in node.keywords:
             if keyword.arg not in method_keyword_names:
                 continue
-            blocked_callback = self._blocked_string_callback(keyword.value)
+            blocked_callback = self._unsafe_pandas_string_dispatch_callback(keyword.value)
             if blocked_callback:
                 return f"{method_path}({keyword.arg}={blocked_callback})"
         return ""
@@ -2218,6 +2222,62 @@ class SubmissionScanner(ast.NodeVisitor):
             if self._is_blocked_string_callback_name(callback_name):
                 return repr(callback_name)
         return ""
+
+    def _unsafe_pandas_string_dispatch_callback(self, node: ast.AST) -> str:
+        blocked_callback = self._blocked_string_callback(node)
+        if blocked_callback:
+            return blocked_callback
+        if self._is_safe_literal_pandas_string_callback(node):
+            return ""
+        if self._is_statically_safe_callable_callback(node):
+            return ""
+        return self._unresolved_pandas_callback_source(node)
+
+    def _is_safe_literal_pandas_string_callback(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return not self._is_blocked_string_callback_name(node.value)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return bool(node.elts) and all(
+                self._is_safe_literal_pandas_string_callback(item) for item in node.elts
+            )
+        if isinstance(node, ast.Dict):
+            return bool(node.values) and all(
+                value is not None and self._is_safe_literal_pandas_string_callback(value)
+                for value in node.values
+            )
+        return False
+
+    def _is_statically_safe_callable_callback(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Lambda):
+            return True
+        return self._is_statically_safe_callable_path(self._assignment_alias_path(node))
+
+    def _unresolved_pandas_callback_source(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return f"name {node.id!r}"
+        if isinstance(node, ast.Attribute):
+            return f"attribute {self._attr_path(node) or node.attr!r}"
+        if isinstance(node, ast.Subscript):
+            key = self._subscript_string_key(node.slice)
+            if key:
+                return f"subscript key {key!r}"
+            return "subscript callback"
+        if isinstance(node, ast.BinOp):
+            return "computed callback expression"
+        if isinstance(node, ast.JoinedStr):
+            return "f-string callback expression"
+        if isinstance(node, ast.IfExp):
+            return "conditional callback expression"
+        if isinstance(node, ast.Call):
+            call_path = self._call_path(node.func)
+            if call_path:
+                return f"call result {call_path}(...)"
+            return "call result callback"
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict)):
+            return "container callback expression"
+        if isinstance(node, ast.NamedExpr):
+            return self._unresolved_pandas_callback_source(node.value) or "assignment expression"
+        return f"{type(node).__name__} callback expression"
 
     def _callback_strings(self, node: ast.AST) -> tuple[str, ...]:
         string_value = self._string_value(node)
