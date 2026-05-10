@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from aavebench.model import SECONDS_PER_YEAR, FLAT, Signal, Tick, normalize_signal
+from aavebench.model import SECONDS_PER_YEAR, FLAT, Signal, Tick, clamp01, normalize_signal
 
 
 @dataclass
@@ -97,7 +97,7 @@ class PaperSimulator:
         )
 
     def _execute_target(self, tick: Tick, signal: Signal) -> None:
-        target_size = max(0.0, min(1.0, float(signal.target_size)))
+        target_size = clamp01(signal.target_size)
         target_notional = target_size * self.starting_capital
         delta_notional = abs(target_notional - self.current_notional)
         if delta_notional > 0.0:

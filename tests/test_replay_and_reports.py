@@ -13,6 +13,7 @@ import pytest
 from aavebench import Model, Signal, Tick
 from aavebench.replay import (
     CandidateStartupTimeout,
+    _FileProcessModelRunner,
     _prepare_final_artifact_paths,
     run_model_pair,
     run_replay,
@@ -233,6 +234,77 @@ class ModelSubmission(Model):
             model_budget_s=0.05,
         )
     assert time.monotonic() - started < 1.5
+
+
+def test_file_candidate_resource_limits_are_applied_before_import(tmp_path: Path) -> None:
+    resource = pytest.importorskip("resource")
+    if not hasattr(resource, "RLIMIT_CORE"):
+        pytest.skip("RLIMIT_CORE is not available on this platform")
+    submission = tmp_path / "model_submission.py"
+    submission.write_text(
+        """
+from __future__ import annotations
+
+import resource
+
+from aavebench import Model, Signal, Tick
+
+core_soft, _ = resource.getrlimit(resource.RLIMIT_CORE)
+if core_soft != 0:
+    raise RuntimeError(f"candidate core limit was not applied before import: {core_soft}")
+
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick) -> Signal | None:
+        return Signal(target_size=0.0)
+"""
+    )
+
+    runner = _FileProcessModelRunner(submission, class_name="ModelSubmission", startup_timeout_s=1.0)
+    try:
+        signal, timed_out = runner.call_on_tick(make_tick(0), 0.5)
+    finally:
+        runner.close()
+
+    assert not timed_out
+    assert signal == Signal(target_size=0.0, confidence=0.0)
+
+
+def test_run_replay_executes_staged_submission_after_original_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
+from __future__ import annotations
+
+from aavebench import Model, Signal, Tick
+
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick) -> Signal | None:
+        return Signal(target_size=0.25)
+"""
+    submission = write_accepted_submission(tmp_path, source)
+    captured: dict[str, str] = {}
+
+    def fake_run_model_file_pair(**kwargs):
+        submission.write_text("raise RuntimeError('changed after scan')\n")
+        staged_path = Path(kwargs["model_file"])
+        captured["model_file"] = str(staged_path)
+        captured["source"] = staged_path.read_text()
+        return {"candidate": {"metrics": {"primary_score": 0.0}}}
+
+    monkeypatch.setattr("aavebench.replay.run_model_file_pair", fake_run_model_file_pair)
+
+    run_replay(
+        model_file=submission,
+        class_name="ModelSubmission",
+        data=FIXTURE,
+        output_dir=tmp_path / "staged_replay",
+    )
+
+    assert Path(captured["model_file"]) != submission.resolve()
+    assert "target_size=0.25" in captured["source"]
+    assert "changed after scan" not in captured["source"]
 
 
 def test_replay_cli_report_schema_validation_and_reconciliation(tmp_path: Path) -> None:

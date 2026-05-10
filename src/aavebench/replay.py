@@ -8,6 +8,7 @@ import multiprocessing as mp
 import stat
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -18,7 +19,7 @@ from aavebench.metrics import summarize
 from aavebench.model import FLAT, MarketInfo, Model, RunResult, Signal, Tick, normalize_signal
 from aavebench.reporting import build_report, result_from_report, write_report
 from aavebench.simulator import PaperSimulator
-from aavebench.submission_scan import scan_file
+from aavebench.submission_scan import prepare_submission
 
 
 FINAL_ARTIFACT_NAMES = (
@@ -27,6 +28,60 @@ FINAL_ARTIFACT_NAMES = (
     "baseline_trace.parquet",
     "report.json",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateResourceLimits:
+    address_space_bytes: int = 2 * 1024 * 1024 * 1024
+    data_bytes: int = 2 * 1024 * 1024 * 1024
+    cpu_seconds: int = 10
+    cpu_hard_seconds: int = 12
+    file_size_bytes: int = 10 * 1024 * 1024
+    open_files: int = 256
+    processes: int = 64
+
+
+CANDIDATE_RESOURCE_LIMITS = CandidateResourceLimits()
+
+
+def _resource_module() -> Any | None:
+    try:
+        import resource  # noqa: PLC0415
+    except ImportError:
+        return None
+    return resource
+
+
+def _set_resource_limit(resource_module: Any, limit_name: str, soft_value: int, hard_value: int | None = None) -> bool:
+    limit = getattr(resource_module, limit_name, None)
+    if limit is None:
+        return False
+    try:
+        current_soft, current_hard = resource_module.getrlimit(limit)
+        requested_hard = soft_value if hard_value is None else hard_value
+        target_hard = requested_hard
+        if current_hard != resource_module.RLIM_INFINITY:
+            target_hard = min(target_hard, current_hard)
+        target_soft = min(soft_value, target_hard)
+        if current_soft != resource_module.RLIM_INFINITY:
+            target_soft = min(target_soft, current_soft)
+        resource_module.setrlimit(limit, (target_soft, target_hard))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _apply_candidate_resource_limits(limits: CandidateResourceLimits = CANDIDATE_RESOURCE_LIMITS) -> None:
+    resource_module = _resource_module()
+    if resource_module is None:
+        return
+    _set_resource_limit(resource_module, "RLIMIT_CORE", 0, 0)
+    _set_resource_limit(resource_module, "RLIMIT_FSIZE", limits.file_size_bytes)
+    _set_resource_limit(resource_module, "RLIMIT_CPU", limits.cpu_seconds, limits.cpu_hard_seconds)
+    _set_resource_limit(resource_module, "RLIMIT_AS", limits.address_space_bytes)
+    _set_resource_limit(resource_module, "RLIMIT_DATA", limits.data_bytes)
+    _set_resource_limit(resource_module, "RLIMIT_NOFILE", limits.open_files)
+    _set_resource_limit(resource_module, "RLIMIT_NPROC", limits.processes)
 
 
 def _decode_sequence(value: Any) -> tuple[float, ...]:
@@ -159,6 +214,7 @@ def _process_context() -> mp.context.BaseContext:
 
 
 def _model_worker_loop(model: Model, connection: Any) -> None:
+    _apply_candidate_resource_limits()
     try:
         while True:
             try:
@@ -190,6 +246,7 @@ def _model_file_worker_loop(
     config: dict[str, Any] | None,
     connection: Any,
 ) -> None:
+    _apply_candidate_resource_limits()
     try:
         try:
             model = _load_model_direct(path, class_name=class_name, config=config)
@@ -523,17 +580,21 @@ def run_replay(
     allow_unsafe: bool = False,
     model_budget_s: float = 0.5,
 ) -> dict[str, Any]:
-    scan = scan_file(model_file)
-    if not scan.accepted and not allow_unsafe:
-        raise SystemExit(scan.to_json())
-    ticks = load_ticks(data)
-    return run_model_file_pair(
-        model_file=model_file,
-        class_name=class_name,
-        ticks=ticks,
-        output_dir=output_dir,
-        starting_capital=starting_capital,
-        model_budget_s=model_budget_s,
-        source="replay",
-        command=sys.argv,
-    )
+    prepared = prepare_submission(model_file)
+    if not prepared.scan.accepted and not allow_unsafe:
+        prepared.cleanup()
+        raise SystemExit(prepared.scan.to_json())
+    if prepared.staged_path is None:
+        raise SystemExit(prepared.scan.to_json())
+    with prepared:
+        ticks = load_ticks(data)
+        return run_model_file_pair(
+            model_file=prepared.import_path,
+            class_name=class_name,
+            ticks=ticks,
+            output_dir=output_dir,
+            starting_capital=starting_capital,
+            model_budget_s=model_budget_s,
+            source="replay",
+            command=sys.argv,
+        )

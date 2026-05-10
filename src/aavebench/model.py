@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -145,6 +146,8 @@ def clamp01(value: float | int | None) -> float:
     try:
         numeric = float(value if value is not None else 0.0)
     except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(numeric):
         return 0.0
     if numeric < 0.0:
         return 0.0

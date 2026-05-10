@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import ast
+import errno
+import hashlib
+import io
 import json
+import os
+import stat
+import tempfile
+import tokenize
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -513,6 +520,8 @@ BLOCKED_SUBSCRIPT_CALL_KEY_PREFIXES = (
 )
 PANDAS_WRITER_CONSTRUCTOR_SUFFIX = "Writer"
 MATCH_ARGS_NAME = "__match_args__"
+MAX_SUBMISSION_BYTES = 256 * 1024
+_READ_CHUNK_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,6 +546,35 @@ class ScanResult:
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), indent=2, sort_keys=True)
+
+
+@dataclass(slots=True)
+class PreparedSubmission:
+    """A private copy of the exact submission bytes that were scanned."""
+
+    original_path: Path
+    scan: ScanResult
+    staged_path: Path | None = None
+    source_sha256: str | None = None
+    size_bytes: int = 0
+    _tempdir: tempfile.TemporaryDirectory | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def import_path(self) -> Path:
+        if self.staged_path is None:
+            raise RuntimeError("submission was not staged because it could not be read safely")
+        return self.staged_path
+
+    def cleanup(self) -> None:
+        if self._tempdir is not None:
+            self._tempdir.cleanup()
+            self._tempdir = None
+
+    def __enter__(self) -> "PreparedSubmission":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        self.cleanup()
 
 
 class SubmissionScanner(ast.NodeVisitor):
@@ -2200,7 +2238,86 @@ def scan_source(source: str, *, path: str = "<source>", enforce_model_class: boo
     return ScanResult(path=path, accepted=not findings, findings=tuple(findings))
 
 
-def scan_file(path: str | Path, *, enforce_filename: bool = False) -> ScanResult:
+def _file_finding(code: str, message: str) -> ScanFinding:
+    return ScanFinding(severity="critical", code=code, message=message)
+
+
+def _read_submission_bytes(path: Path, *, max_bytes: int = MAX_SUBMISSION_BYTES) -> tuple[bytes | None, tuple[ScanFinding, ...]]:
+    try:
+        initial_stat = path.lstat()
+    except OSError as exc:
+        return None, (_file_finding("read-error", str(exc)),)
+
+    initial_mode = initial_stat.st_mode
+    if stat.S_ISLNK(initial_mode):
+        return None, (_file_finding("symlink", "submission path must be a regular file, not a symlink"),)
+    if not stat.S_ISREG(initial_mode):
+        return None, (
+            _file_finding("non-regular-file", "submission path must be a regular file, not a special file"),
+        )
+    if initial_stat.st_size > max_bytes:
+        return None, (
+            _file_finding(
+                "file-too-large",
+                f"submission file is {initial_stat.st_size} bytes; maximum is {max_bytes} bytes",
+            ),
+        )
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, (_file_finding("symlink", "submission path must not be a symlink"),)
+        return None, (_file_finding("read-error", str(exc)),)
+
+    try:
+        opened_stat = os.fstat(fd)
+        if not stat.S_ISREG(opened_stat.st_mode):
+            return None, (
+                _file_finding("non-regular-file", "opened submission must be a regular file"),
+            )
+        if (opened_stat.st_dev, opened_stat.st_ino) != (initial_stat.st_dev, initial_stat.st_ino):
+            return None, (_file_finding("file-changed", "submission file changed before it could be opened"),)
+        if opened_stat.st_size > max_bytes:
+            return None, (
+                _file_finding(
+                    "file-too-large",
+                    f"submission file is {opened_stat.st_size} bytes; maximum is {max_bytes} bytes",
+                ),
+            )
+
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(_READ_CHUNK_BYTES, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                return None, (
+                    _file_finding("file-too-large", f"submission file exceeds {max_bytes} bytes"),
+                )
+        return b"".join(chunks), ()
+    except OSError as exc:
+        return None, (_file_finding("read-error", str(exc)),)
+    finally:
+        os.close(fd)
+
+
+def _decode_source_bytes(source_bytes: bytes, *, path: Path) -> tuple[str | None, tuple[ScanFinding, ...]]:
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(source_bytes).readline)
+        return source_bytes.decode(encoding), ()
+    except (SyntaxError, UnicodeDecodeError) as exc:
+        return None, (_file_finding("decode-error", f"could not decode {path}: {exc}"),)
+
+
+def _scan_file_bytes(
+    path: str | Path, *, enforce_filename: bool = False, max_bytes: int = MAX_SUBMISSION_BYTES
+) -> tuple[ScanResult, bytes | None]:
     p = Path(path)
     findings: list[ScanFinding] = []
     if enforce_filename and p.name != "model_submission.py":
@@ -2211,17 +2328,50 @@ def scan_file(path: str | Path, *, enforce_filename: bool = False) -> ScanResult
                 message="official submissions must be named model_submission.py",
             )
         )
-    try:
-        source = p.read_text()
-    except OSError as exc:
-        return ScanResult(
-            path=str(p),
-            accepted=False,
-            findings=(ScanFinding("critical", "read-error", str(exc)),),
-        )
+
+    source_bytes, read_findings = _read_submission_bytes(p, max_bytes=max_bytes)
+    findings.extend(read_findings)
+    if source_bytes is None:
+        return ScanResult(path=str(p), accepted=False, findings=tuple(findings)), None
+
+    source, decode_findings = _decode_source_bytes(source_bytes, path=p)
+    findings.extend(decode_findings)
+    if source is None:
+        return ScanResult(path=str(p), accepted=False, findings=tuple(findings)), source_bytes
+
     result = scan_source(source, path=str(p))
     findings.extend(result.findings)
-    return ScanResult(path=str(p), accepted=not findings, findings=tuple(findings))
+    return ScanResult(path=str(p), accepted=not findings, findings=tuple(findings)), source_bytes
+
+
+def scan_file(path: str | Path, *, enforce_filename: bool = False, max_bytes: int = MAX_SUBMISSION_BYTES) -> ScanResult:
+    result, _ = _scan_file_bytes(path, enforce_filename=enforce_filename, max_bytes=max_bytes)
+    return result
+
+
+def _staged_submission_name(path: Path) -> str:
+    return path.name if path.suffix == ".py" and path.name else "model_submission.py"
+
+
+def prepare_submission(
+    path: str | Path, *, enforce_filename: bool = False, max_bytes: int = MAX_SUBMISSION_BYTES
+) -> PreparedSubmission:
+    result, source_bytes = _scan_file_bytes(path, enforce_filename=enforce_filename, max_bytes=max_bytes)
+    original_path = Path(path)
+    if source_bytes is None:
+        return PreparedSubmission(original_path=original_path, scan=result)
+
+    tempdir = tempfile.TemporaryDirectory(prefix="aavebench-submission-")
+    staged_path = Path(tempdir.name) / _staged_submission_name(original_path)
+    staged_path.write_bytes(source_bytes)
+    return PreparedSubmission(
+        original_path=original_path,
+        scan=result,
+        staged_path=staged_path,
+        source_sha256=hashlib.sha256(source_bytes).hexdigest(),
+        size_bytes=len(source_bytes),
+        _tempdir=tempdir,
+    )
 
 
 def reject_if_unsafe(path: str | Path, *, enforce_filename: bool = False) -> None:

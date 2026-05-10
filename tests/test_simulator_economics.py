@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from aavebench import Signal, Tick
 from aavebench.simulator import PaperSimulator
 
@@ -58,3 +60,11 @@ def test_resize_costs_are_attributed_separately() -> None:
     assert sim.attribution.spot_trading_costs < 0.0
     assert sim.attribution.perp_trading_costs < 0.0
     assert sim.attribution.total_pnl < 0.0
+
+
+def test_simulator_treats_nan_target_as_flat() -> None:
+    sim = PaperSimulator(starting_capital=1000.0)
+    row = sim.advance(tick(0, 2000.0), Signal(target_size=math.nan, confidence=math.nan))
+
+    assert row["target_size"] == 0.0
+    assert sim.current_notional == 0.0

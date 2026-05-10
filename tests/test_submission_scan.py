@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from aavebench.submission_scan import scan_file, scan_source
+from aavebench.submission_scan import MAX_SUBMISSION_BYTES, prepare_submission, scan_file, scan_source
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,71 @@ def test_unsafe_submission_rejects_imports_readers_and_mutation() -> None:
     assert "blocked-import" in codes
     assert "blocked-attribute-call" in codes or "blocked-method" in codes
     assert "attribute-assignment" in codes
+
+
+def test_scan_file_rejects_symlink_before_reading(tmp_path: Path) -> None:
+    target = tmp_path / "model_submission.py"
+    target.write_text("from aavebench import Model\n")
+    link = tmp_path / "linked_submission.py"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlink creation is not supported on this platform")
+
+    result = scan_file(link)
+
+    assert not result.accepted
+    assert {finding.code for finding in result.findings} == {"symlink"}
+
+
+def test_scan_file_rejects_fifo_before_reading(tmp_path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("mkfifo is not available on this platform")
+    fifo = tmp_path / "model_submission.py"
+    os.mkfifo(fifo)
+
+    result = scan_file(fifo)
+
+    assert not result.accepted
+    assert {finding.code for finding in result.findings} == {"non-regular-file"}
+
+
+def test_scan_file_rejects_non_regular_directory(tmp_path: Path) -> None:
+    result = scan_file(tmp_path)
+
+    assert not result.accepted
+    assert {finding.code for finding in result.findings} == {"non-regular-file"}
+
+
+def test_scan_file_rejects_oversize_submission(tmp_path: Path) -> None:
+    submission = tmp_path / "model_submission.py"
+    submission.write_bytes(b"x" * (MAX_SUBMISSION_BYTES + 1))
+
+    result = scan_file(submission)
+
+    assert not result.accepted
+    assert {finding.code for finding in result.findings} == {"file-too-large"}
+
+
+def test_prepare_submission_stages_exact_scanned_bytes(tmp_path: Path) -> None:
+    source = (
+        "from aavebench import Model, Signal, Tick\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        return Signal(target_size=0.25)\n"
+    )
+    submission = tmp_path / "model_submission.py"
+    submission.write_text(source)
+
+    prepared = prepare_submission(submission)
+    try:
+        assert prepared.scan.accepted, prepared.scan.to_json()
+        assert prepared.import_path.read_bytes() == source.encode()
+        submission.write_text("raise RuntimeError('changed after scan')\n")
+        assert prepared.import_path.read_bytes() == source.encode()
+        assert prepared.source_sha256 is not None
+    finally:
+        prepared.cleanup()
 
 
 @pytest.mark.parametrize(

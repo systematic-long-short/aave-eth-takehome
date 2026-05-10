@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -49,6 +50,14 @@ def test_baseline_flattens_stale_and_sizes_positive_carry() -> None:
 def test_candidate_signal_is_clamped_to_supported_range() -> None:
     assert normalize_signal(Signal(target_size=2.5, confidence=-0.5)) == Signal(
         target_size=1.0,
+        confidence=0.0,
+    )
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_non_finite_signal_values_flatten_to_zero(value: float) -> None:
+    assert normalize_signal(Signal(target_size=value, confidence=value)) == Signal(
+        target_size=0.0,
         confidence=0.0,
     )
 
