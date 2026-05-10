@@ -876,6 +876,38 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    for fn in [dispatch['score']]:\n"
+        "        return fn(1)\n"
+        "    return 0\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    match {'fn': dispatch['score']}:\n"
+        "        case {'fn': fn}:\n"
+        "            return fn(1)\n"
+        "    return 0\n",
+    ],
+)
+def test_dynamic_callable_loop_and_match_bindings_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "dispatch = {'score': lambda value: value}\n"
         "self.fn = dispatch['score']\n"
         "self.fn(1)\n",
@@ -1065,6 +1097,23 @@ class ModelSubmission(Model):
         fn = dispatch["score"]
         score = fn(tick.weth_supply_apy, 0.0, 1.0)
         return Signal(target_size=float(score))
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+def test_statically_safe_callable_loop_dispatch_remains_allowed() -> None:
+    result = scan_source(
+        """
+import numpy as np
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        for fn in [np.clip]:
+            score = fn(tick.weth_supply_apy, 0.0, 1.0)
+            return Signal(target_size=float(score))
+        return Signal(target_size=0)
 """
     )
     assert result.accepted, result.to_json()

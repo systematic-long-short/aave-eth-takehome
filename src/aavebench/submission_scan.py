@@ -7,7 +7,13 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-ContainerAliasEntry = str | dict[int | str, object]
+
+@dataclass(frozen=True, slots=True)
+class TaintedCallableEntry:
+    source: str
+
+
+ContainerAliasEntry = str | TaintedCallableEntry | dict[int | str, object]
 ContainerAliases = dict[int | str, ContainerAliasEntry]
 
 FIRST_PARTY_ALLOWED = frozenset({
@@ -631,13 +637,25 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def visit_For(self, node: ast.For) -> None:
         self._check_assignment_target(node.target)
-        self._clear_assignment_alias(node.target)
+        self._bind_iteration_target(node.target, node.iter)
         self.generic_visit(node)
 
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
         self._check_assignment_target(node.target)
-        self._clear_assignment_alias(node.target)
+        self._bind_iteration_target(node.target, node.iter)
         self.generic_visit(node)
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension((node.elt,), node.generators)
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comprehension((node.elt,), node.generators)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comprehension((node.elt,), node.generators)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension((node.key, node.value), node.generators)
 
     def visit_With(self, node: ast.With) -> None:
         for item in node.items:
@@ -668,7 +686,7 @@ class SubmissionScanner(ast.NodeVisitor):
         for case in node.cases:
             for name in pattern_names:
                 self._clear_alias_name(name)
-            self._visit_pattern(case.pattern, subject_path)
+            self._visit_pattern(case.pattern, subject_path, node.subject)
             if case.guard is not None:
                 self.visit(case.guard)
             for statement in case.body:
@@ -826,6 +844,79 @@ class SubmissionScanner(ast.NodeVisitor):
         self._bind_assignment_alias(target, alias_path, container_aliases)
         self._bind_tainted_callable_alias(target, tainted_callable_source)
 
+    def _bind_iteration_target(self, target: ast.AST, iterable: ast.AST) -> None:
+        entries = self._iterable_element_entries(iterable)
+        if entries:
+            self._bind_target_from_container_entries(target, entries)
+            return
+        self._clear_assignment_alias(target)
+
+    def _visit_comprehension(
+        self,
+        result_nodes: tuple[ast.AST, ...],
+        generators: list[ast.comprehension],
+    ) -> None:
+        alias_state = self._capture_alias_state()
+        target_names: set[str] = set()
+        try:
+            for generator in generators:
+                self.visit(generator.iter)
+                self._check_assignment_target(generator.target)
+                target_names.update(self._target_bound_names(generator.target))
+                self._bind_iteration_target(generator.target, generator.iter)
+                for condition in generator.ifs:
+                    self.visit(condition)
+            for result_node in result_nodes:
+                self.visit(result_node)
+        finally:
+            self._restore_alias_names(alias_state, target_names)
+
+    def _capture_alias_state(
+        self,
+    ) -> tuple[dict[str, str], dict[str, ContainerAliases], set[str]]:
+        return (
+            dict(self.assigned_aliases),
+            {
+                name: self._copy_container_aliases(aliases)
+                for name, aliases in self.container_aliases.items()
+            },
+            set(self.tainted_callable_aliases),
+        )
+
+    def _restore_alias_names(
+        self,
+        state: tuple[dict[str, str], dict[str, ContainerAliases], set[str]],
+        names: set[str],
+    ) -> None:
+        assigned_aliases, container_aliases, tainted_callable_aliases = state
+        for name in names:
+            if name in assigned_aliases:
+                self.assigned_aliases[name] = assigned_aliases[name]
+            else:
+                self.assigned_aliases.pop(name, None)
+
+            if name in container_aliases:
+                self.container_aliases[name] = self._copy_container_aliases(container_aliases[name])
+            else:
+                self.container_aliases.pop(name, None)
+
+            if name in tainted_callable_aliases:
+                self.tainted_callable_aliases.add(name)
+            else:
+                self.tainted_callable_aliases.discard(name)
+
+    def _target_bound_names(self, target: ast.AST) -> set[str]:
+        if isinstance(target, ast.Name):
+            return {target.id}
+        if isinstance(target, (ast.Tuple, ast.List)):
+            names: set[str] = set()
+            for item in target.elts:
+                names.update(self._target_bound_names(item))
+            return names
+        if isinstance(target, ast.Starred):
+            return self._target_bound_names(target.value)
+        return set()
+
     def _bind_sequence_assignment_value(
         self,
         target: ast.Tuple | ast.List,
@@ -885,6 +976,72 @@ class SubmissionScanner(ast.NodeVisitor):
             if alias_path:
                 container_aliases[index] = alias_path
         self._bind_assignment_alias(target.value, "", container_aliases)
+
+    def _bind_target_from_container_entries(
+        self,
+        target: ast.AST,
+        entries: tuple[ContainerAliasEntry, ...],
+    ) -> None:
+        tainted_source = self._container_entries_taint_source(entries)
+        if tainted_source:
+            self._bind_assignment_alias(target, "", None)
+            self._bind_tainted_callable_alias(target, tainted_source)
+            return
+
+        if isinstance(target, ast.Name):
+            alias_paths = [entry for entry in entries if isinstance(entry, str)]
+            if len(alias_paths) == len(entries) and len(set(alias_paths)) == 1:
+                self._bind_assignment_alias(target, alias_paths[0])
+                self.tainted_callable_aliases.discard(target.id)
+                return
+
+            nested_aliases = [entry for entry in entries if isinstance(entry, dict)]
+            if len(nested_aliases) == len(entries) and len(nested_aliases) == 1:
+                self._bind_assignment_alias(
+                    target,
+                    "",
+                    self._copy_container_aliases(nested_aliases[0]),
+                )
+                self.tainted_callable_aliases.discard(target.id)
+                return
+
+            self._clear_assignment_alias(target)
+            return
+
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for index, item in enumerate(target.elts):
+                if isinstance(item, ast.Starred):
+                    self._clear_assignment_alias(item)
+                    continue
+                child_entries = tuple(
+                    entry[index]
+                    for entry in entries
+                    if isinstance(entry, dict) and index in entry
+                )
+                if child_entries:
+                    self._bind_target_from_container_entries(item, child_entries)
+                else:
+                    self._clear_assignment_alias(item)
+            return
+
+        if isinstance(target, ast.Starred):
+            self._clear_assignment_alias(target)
+            return
+
+        self._clear_assignment_alias(target)
+
+    def _container_entries_taint_source(
+        self,
+        entries: tuple[ContainerAliasEntry, ...],
+    ) -> str:
+        for entry in entries:
+            if isinstance(entry, TaintedCallableEntry):
+                return entry.source
+            if isinstance(entry, dict):
+                nested_source = self._container_entries_taint_source(tuple(entry.values()))
+                if nested_source:
+                    return nested_source
+        return ""
 
     def _bind_assignment_alias(
         self,
@@ -948,18 +1105,29 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(target, ast.Starred):
             self._bind_tainted_callable_alias(target.value, source)
 
-    def _visit_pattern(self, pattern: ast.AST, subject_path: str = "") -> None:
+    def _visit_pattern(
+        self,
+        pattern: ast.AST,
+        subject_path: str = "",
+        subject_value: ast.AST | ContainerAliasEntry | None = None,
+    ) -> None:
         if isinstance(pattern, ast.MatchValue):
             self.visit(pattern.value)
         elif isinstance(pattern, ast.MatchSequence):
-            for item in pattern.patterns:
-                self._visit_pattern(item)
+            entries = self._sequence_pattern_entries(subject_value)
+            for index, item in enumerate(pattern.patterns):
+                item_value = entries.get(index)
+                self._visit_pattern(item, "", item_value)
         elif isinstance(pattern, ast.MatchMapping):
             for key in pattern.keys:
                 self.visit(key)
             for key, item in zip(pattern.keys, pattern.patterns, strict=True):
-                key_path = self._pattern_key_path(subject_path, key)
-                self._visit_pattern(item, key_path)
+                key_entry = self._mapping_pattern_entry(subject_value, key)
+                key_path = key_entry if isinstance(key_entry, str) else self._pattern_key_path(
+                    subject_path,
+                    key,
+                )
+                self._visit_pattern(item, key_path, key_entry)
             if pattern.rest is not None:
                 self._clear_alias_name(pattern.rest)
         elif isinstance(pattern, ast.MatchClass):
@@ -969,12 +1137,12 @@ class SubmissionScanner(ast.NodeVisitor):
                 self._clear_alias_name(pattern.name)
         elif isinstance(pattern, ast.MatchAs):
             if pattern.pattern is not None:
-                self._visit_pattern(pattern.pattern, subject_path)
+                self._visit_pattern(pattern.pattern, subject_path, subject_value)
             if pattern.name is not None:
-                self._bind_pattern_name(pattern.name, subject_path)
+                self._bind_pattern_name(pattern.name, subject_path, subject_value)
         elif isinstance(pattern, ast.MatchOr):
             for item in pattern.patterns:
-                self._visit_pattern(item, subject_path)
+                self._visit_pattern(item, subject_path, subject_value)
             for name in self._pattern_bound_names(pattern):
                 self._clear_alias_name(name)
 
@@ -994,10 +1162,39 @@ class SubmissionScanner(ast.NodeVisitor):
             self._check_pattern_attr(pattern, attr, attr_path)
             self._visit_pattern(item, attr_path)
 
-    def _bind_pattern_name(self, name: str, alias_path: str) -> None:
+    def _bind_pattern_name(
+        self,
+        name: str,
+        alias_path: str,
+        subject_value: ast.AST | ContainerAliasEntry | None = None,
+    ) -> None:
+        target = ast.Name(id=name, ctx=ast.Store())
+        if isinstance(subject_value, TaintedCallableEntry):
+            self._bind_assignment_alias(target, "", None)
+            self._bind_tainted_callable_alias(target, subject_value.source)
+            return
+        if isinstance(subject_value, str):
+            self._bind_assignment_alias(target, subject_value)
+            self.tainted_callable_aliases.discard(name)
+            return
+        if isinstance(subject_value, dict):
+            self._bind_assignment_alias(target, "", self._copy_container_aliases(subject_value))
+            self.tainted_callable_aliases.discard(name)
+            return
+        if isinstance(subject_value, ast.AST):
+            self._bind_assignment_value(target, subject_value)
+            if (
+                alias_path
+                and name not in self.assigned_aliases
+                and name not in self.container_aliases
+                and name not in self.tainted_callable_aliases
+            ):
+                self.assigned_aliases[name] = alias_path
+            return
         if alias_path:
             self.assigned_aliases[name] = alias_path
             self.container_aliases.pop(name, None)
+            self.tainted_callable_aliases.discard(name)
         else:
             self._clear_alias_name(name)
 
@@ -1040,6 +1237,60 @@ class SubmissionScanner(ast.NodeVisitor):
         if subject_path and literal_key is not None:
             return f"{subject_path}.{literal_key}"
         return ""
+
+    def _mapping_pattern_entry(
+        self,
+        subject_value: ast.AST | ContainerAliasEntry | None,
+        key: ast.AST | None,
+    ) -> ContainerAliasEntry | None:
+        literal_key = self._literal_subscript_key(key)
+        if literal_key is None:
+            return None
+        if isinstance(subject_value, dict):
+            return subject_value.get(literal_key)
+        if isinstance(subject_value, ast.Dict):
+            for key_node, value_node in zip(subject_value.keys, subject_value.values, strict=True):
+                if self._literal_subscript_key(key_node) == literal_key:
+                    return self._container_entry_from_value(value_node)
+            return None
+        if isinstance(subject_value, ast.NamedExpr):
+            return self._mapping_pattern_entry(subject_value.value, key)
+        if isinstance(subject_value, ast.AST):
+            container = self._expression_container_aliases(subject_value)
+            if not container:
+                container = self._container_alias_paths(subject_value)
+            return container.get(literal_key)
+        return None
+
+    def _sequence_pattern_entries(
+        self,
+        subject_value: ast.AST | ContainerAliasEntry | None,
+    ) -> dict[int, ContainerAliasEntry]:
+        if isinstance(subject_value, dict):
+            return {
+                key: value
+                for key, value in subject_value.items()
+                if isinstance(key, int)
+            }
+        if isinstance(subject_value, (ast.Tuple, ast.List)):
+            entries: dict[int, ContainerAliasEntry] = {}
+            for index, item in enumerate(subject_value.elts):
+                entry = self._container_entry_from_value(item)
+                if entry is not None:
+                    entries[index] = entry
+            return entries
+        if isinstance(subject_value, ast.NamedExpr):
+            return self._sequence_pattern_entries(subject_value.value)
+        if isinstance(subject_value, ast.AST):
+            container = self._expression_container_aliases(subject_value)
+            if not container:
+                container = self._container_alias_paths(subject_value)
+            return {
+                key: value
+                for key, value in container.items()
+                if isinstance(key, int)
+            }
+        return {}
 
     def _check_pattern_attr(self, node: ast.AST, attr: str, attr_path: str) -> None:
         if self._is_dunder_name(attr):
@@ -1087,13 +1338,35 @@ class SubmissionScanner(ast.NodeVisitor):
         key: int | str,
         item: ast.AST,
     ) -> None:
+        entry = self._container_entry_from_value(item)
+        if entry is not None:
+            paths[key] = entry
+
+    def _container_entry_from_value(self, item: ast.AST) -> ContainerAliasEntry | None:
         alias_path = self._assignment_alias_path(item)
         if alias_path:
-            paths[key] = alias_path
-            return
+            return alias_path
+
+        tainted_source = self._container_item_taint_source(item)
+        if tainted_source:
+            return TaintedCallableEntry(tainted_source)
+
         nested_aliases = self._container_alias_paths(item)
         if nested_aliases:
-            paths[key] = nested_aliases
+            return nested_aliases
+        return None
+
+    def _container_item_taint_source(self, item: ast.AST) -> str:
+        tainted_source = self._tainted_callable_source(item)
+        if tainted_source:
+            return tainted_source
+        if isinstance(item, ast.Lambda):
+            return "lambda in dynamic container"
+        if isinstance(item, ast.Name):
+            return item.id if not self._assignment_alias_path(item) else ""
+        if isinstance(item, ast.Attribute):
+            return self._attr_path(item) if not self._assignment_alias_path(item) else ""
+        return ""
 
     def _copy_container_aliases(self, aliases: ContainerAliases) -> ContainerAliases:
         copied: ContainerAliases = {}
@@ -1103,6 +1376,34 @@ class SubmissionScanner(ast.NodeVisitor):
             else:
                 copied[key] = value
         return copied
+
+    def _iterable_element_entries(self, node: ast.AST) -> tuple[ContainerAliasEntry, ...]:
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return tuple(
+                entry
+                for item in node.elts
+                if (entry := self._container_entry_from_value(item)) is not None
+            )
+        if isinstance(node, ast.Dict):
+            return tuple(
+                entry
+                for item in node.values
+                if (entry := self._container_entry_from_value(item)) is not None
+            )
+        if isinstance(node, ast.NamedExpr):
+            return self._iterable_element_entries(node.value)
+        if isinstance(node, ast.Call) and self._is_values_dispatch_call(node):
+            container = self._expression_container_aliases(node.func.value)
+            if not container:
+                container = self._container_alias_paths(node.func.value)
+            return tuple(container.values())
+        container = self._expression_container_aliases(node)
+        if container:
+            return tuple(container.values())
+        return ()
+
+    def _is_values_dispatch_call(self, node: ast.Call) -> bool:
+        return isinstance(node.func, ast.Attribute) and node.func.attr == "values"
 
     def _known_attr_alias_path(self, node: ast.Attribute) -> str:
         parts: list[str] = []
