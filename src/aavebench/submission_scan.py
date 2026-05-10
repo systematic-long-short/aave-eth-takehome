@@ -35,6 +35,15 @@ PUBLIC_AAVEBENCH_SYMBOLS = frozenset({
     "Tick",
 })
 
+AAVEBENCH_INTERNAL_MODULES = frozenset({
+    "clients",
+    "marketdata",
+    "reconciliation",
+    "replay",
+    "reporting",
+    "validation",
+})
+
 STDLIB_ALLOWED = frozenset({
     "__future__",
     "abc",
@@ -508,6 +517,7 @@ class SubmissionScanner(ast.NodeVisitor):
         self.assigned_aliases: dict[str, str] = {}
         self.sensitive_aliases: dict[str, str] = {}
         self.container_aliases: dict[str, ContainerAliases] = {}
+        self.call_return_aliases: dict[str, str] = {}
         self.tainted_callable_aliases: set[str] = set()
         self.tainted_callable_attributes: set[str] = set()
         self.class_name_stack: list[str] = []
@@ -574,6 +584,10 @@ class SubmissionScanner(ast.NodeVisitor):
             self.function_depth -= 1
 
     def _visit_function_definition(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        return_alias = self._function_return_alias_path(node)
+        self._clear_alias_name(node.name)
+        if return_alias:
+            self.call_return_aliases[node.name] = return_alias
         self._check_argument_defaults(node.args)
         for decorator in node.decorator_list:
             self.visit(decorator)
@@ -844,6 +858,8 @@ class SubmissionScanner(ast.NodeVisitor):
             part.endswith(PANDAS_WRITER_CONSTRUCTOR_SUFFIX) for part in parts[1:]
         ):
             return True
+        if self._is_rootless_aavebench_internal_path(parts):
+            return True
         if self._has_blocked_helper_suffix(parts):
             return True
         if self._has_blocked_prefix(parts) or self._has_blocked_segment(parts):
@@ -853,6 +869,9 @@ class SubmissionScanner(ast.NodeVisitor):
         if parts[0] == "aavebench" and len(parts) > 1 and parts[1] not in PUBLIC_AAVEBENCH_SYMBOLS:
             return True
         return False
+
+    def _is_rootless_aavebench_internal_path(self, parts: list[str]) -> bool:
+        return len(parts) > 1 and parts[0] in AAVEBENCH_INTERNAL_MODULES
 
     def _is_blocked_attr_name(self, name: str) -> bool:
         return name in BLOCKED_ATTR_NAMES or any(
@@ -921,6 +940,7 @@ class SubmissionScanner(ast.NodeVisitor):
         tainted_callable_source = self._tainted_callable_source(value)
         self._bind_assignment_alias(target, alias_path, container_aliases)
         self._bind_tainted_callable_alias(target, tainted_callable_source)
+        self._bind_call_return_alias(target, value)
 
     def _bind_iteration_target(self, target: ast.AST, iterable: ast.AST) -> None:
         entries = self._iterable_element_entries(iterable)
@@ -951,7 +971,13 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _capture_alias_state(
         self,
-    ) -> tuple[dict[str, str], dict[str, str], dict[str, ContainerAliases], set[str]]:
+    ) -> tuple[
+        dict[str, str],
+        dict[str, str],
+        dict[str, ContainerAliases],
+        dict[str, str],
+        set[str],
+    ]:
         return (
             dict(self.assigned_aliases),
             dict(self.sensitive_aliases),
@@ -959,15 +985,28 @@ class SubmissionScanner(ast.NodeVisitor):
                 name: self._copy_container_aliases(aliases)
                 for name, aliases in self.container_aliases.items()
             },
+            dict(self.call_return_aliases),
             set(self.tainted_callable_aliases),
         )
 
     def _restore_alias_names(
         self,
-        state: tuple[dict[str, str], dict[str, str], dict[str, ContainerAliases], set[str]],
+        state: tuple[
+            dict[str, str],
+            dict[str, str],
+            dict[str, ContainerAliases],
+            dict[str, str],
+            set[str],
+        ],
         names: set[str],
     ) -> None:
-        assigned_aliases, sensitive_aliases, container_aliases, tainted_callable_aliases = state
+        (
+            assigned_aliases,
+            sensitive_aliases,
+            container_aliases,
+            call_return_aliases,
+            tainted_callable_aliases,
+        ) = state
         for name in names:
             if name in assigned_aliases:
                 self.assigned_aliases[name] = assigned_aliases[name]
@@ -983,6 +1022,11 @@ class SubmissionScanner(ast.NodeVisitor):
                 self._set_container_aliases(name, container_aliases[name])
             else:
                 self._clear_container_alias_name(name)
+
+            if name in call_return_aliases:
+                self.call_return_aliases[name] = call_return_aliases[name]
+            else:
+                self.call_return_aliases.pop(name, None)
 
             if name in tainted_callable_aliases:
                 self.tainted_callable_aliases.add(name)
@@ -1134,6 +1178,7 @@ class SubmissionScanner(ast.NodeVisitor):
         container_aliases: ContainerAliases | None = None,
     ) -> None:
         if isinstance(target, ast.Name):
+            self.call_return_aliases.pop(target.id, None)
             if alias_path:
                 self.assigned_aliases[target.id] = alias_path
                 self._record_sensitive_alias(target.id, alias_path)
@@ -1159,6 +1204,7 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _clear_alias_name(self, name: str) -> None:
         self.assigned_aliases.pop(name, None)
+        self.call_return_aliases.pop(name, None)
         self._clear_container_alias_name(name)
 
     def _set_container_aliases(
@@ -1445,8 +1491,53 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._known_attr_alias_path(value)
         if isinstance(value, ast.Subscript):
             return self._known_subscript_alias_path(value)
+        if isinstance(value, ast.Call):
+            return self._known_call_return_alias_path(value)
         if isinstance(value, ast.NamedExpr):
             return self._assignment_alias_path(value.value)
+        return ""
+
+    def _bind_call_return_alias(self, target: ast.AST, value: ast.AST | None) -> None:
+        if not isinstance(target, ast.Name):
+            return
+        alias_path = self._callable_return_alias_path(value)
+        if alias_path:
+            self.call_return_aliases[target.id] = alias_path
+
+    def _callable_return_alias_path(self, value: ast.AST | None) -> str:
+        if isinstance(value, ast.Lambda):
+            return self._lambda_return_alias_path(value)
+        if isinstance(value, ast.Name):
+            return self.call_return_aliases.get(value.id, "")
+        if isinstance(value, ast.NamedExpr):
+            return self._callable_return_alias_path(value.value)
+        return ""
+
+    def _function_return_alias_path(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+        aliases: list[str] = []
+
+        def visit_returns(current: ast.AST) -> None:
+            if current is not node and isinstance(
+                current,
+                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+            ):
+                return
+            if isinstance(current, ast.Return):
+                alias_path = self._assignment_alias_path(current.value)
+                if alias_path and self._is_sensitive_alias_path(alias_path):
+                    aliases.append(alias_path)
+                return
+            for child in ast.iter_child_nodes(current):
+                visit_returns(child)
+
+        for statement in node.body:
+            visit_returns(statement)
+        return aliases[0] if aliases else ""
+
+    def _lambda_return_alias_path(self, node: ast.Lambda) -> str:
+        alias_path = self._assignment_alias_path(node.body)
+        if alias_path and self._is_sensitive_alias_path(alias_path):
+            return alias_path
         return ""
 
     def _container_alias_paths(self, value: ast.AST | None) -> ContainerAliases:
@@ -1592,6 +1683,8 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._known_subscript_alias_path(node)
         if isinstance(node, ast.NamedExpr):
             return self._assignment_alias_path(node.value)
+        if isinstance(node, ast.Call):
+            return self._known_call_return_alias_path(node)
         return ""
 
     def _match_expression_path(self, node: ast.AST | None) -> str:
@@ -1609,6 +1702,8 @@ class SubmissionScanner(ast.NodeVisitor):
                 return f"{base_path}.{literal_key}"
         if isinstance(node, ast.NamedExpr):
             return self._match_expression_path(node.value)
+        if isinstance(node, ast.Call):
+            return self._known_call_return_alias_path(node)
         return ""
 
     def _resolve_name(self, name: str) -> str:
@@ -1628,6 +1723,10 @@ class SubmissionScanner(ast.NodeVisitor):
                 parts.append(root)
         elif isinstance(cur, ast.NamedExpr):
             root = self._assignment_alias_path(cur.value)
+            if root:
+                parts.append(root)
+        elif isinstance(cur, ast.Call):
+            root = self._known_call_return_alias_path(cur)
             if root:
                 parts.append(root)
         return ".".join(reversed(parts))
@@ -1830,7 +1929,14 @@ class SubmissionScanner(ast.NodeVisitor):
         get_path = self._known_get_call_alias_path(node)
         if get_path:
             return get_path
-        return self._known_partial_call_alias_path(node)
+        partial_path = self._known_partial_call_alias_path(node)
+        if partial_path:
+            return partial_path
+        if isinstance(node.func, ast.Lambda):
+            return self._lambda_return_alias_path(node.func)
+        if isinstance(node.func, ast.Name):
+            return self.call_return_aliases.get(node.func.id, "")
+        return ""
 
     def _known_partial_call_alias_path(self, node: ast.Call) -> str:
         if self._call_path(node.func) != "functools.partial" or not node.args:

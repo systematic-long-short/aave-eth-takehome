@@ -1606,6 +1606,44 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import aavebench as ab\n"
+        "def aavebench_root():\n"
+        "    return ab\n"
+        "def unsafe(tick):\n"
+        "    return aavebench_root().clients.HyperliquidInfoClient()\n",
+        "import aavebench as ab\n"
+        "def aavebench_root():\n"
+        "    return ab\n"
+        "def unsafe(tick):\n"
+        "    return aavebench_root().replay.load_ticks('/etc/passwd')\n",
+        "import aavebench as ab\n"
+        "def unsafe(tick):\n"
+        "    return (lambda: ab)().clients.HyperliquidInfoClient()\n",
+        "import aavebench as ab\n"
+        "root = lambda: ab\n"
+        "def unsafe(tick):\n"
+        "    return root().replay.load_ticks('/etc/passwd')\n",
+    ],
+)
+def test_function_and_lambda_return_hidden_aavebench_roots_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import pandas as pd\n"
         "def pandas_root():\n"
         "    return pd\n"
