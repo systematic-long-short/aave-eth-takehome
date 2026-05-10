@@ -596,6 +596,23 @@ class SubmissionScanner(ast.NodeVisitor):
             self._clear_assignment_alias(target)
         self.generic_visit(node)
 
+    def visit_Match(self, node: ast.Match) -> None:
+        self.visit(node.subject)
+        subject_path = self._match_expression_path(node.subject)
+        pattern_names: set[str] = set()
+        for case in node.cases:
+            pattern_names.update(self._pattern_bound_names(case.pattern))
+        for case in node.cases:
+            for name in pattern_names:
+                self._clear_alias_name(name)
+            self._visit_pattern(case.pattern, subject_path)
+            if case.guard is not None:
+                self.visit(case.guard)
+            for statement in case.body:
+                self.visit(statement)
+        for name in pattern_names:
+            self._clear_alias_name(name)
+
     def _check_assignment_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Attribute):
             if isinstance(target.value, ast.Name) and target.value.id == "self":
@@ -798,13 +815,113 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _clear_assignment_alias(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
-            self.assigned_aliases.pop(target.id, None)
-            self.container_aliases.pop(target.id, None)
+            self._clear_alias_name(target.id)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._clear_assignment_alias(item)
         elif isinstance(target, ast.Starred):
             self._clear_assignment_alias(target.value)
+
+    def _clear_alias_name(self, name: str) -> None:
+        self.assigned_aliases.pop(name, None)
+        self.container_aliases.pop(name, None)
+
+    def _visit_pattern(self, pattern: ast.AST, subject_path: str = "") -> None:
+        if isinstance(pattern, ast.MatchValue):
+            self.visit(pattern.value)
+        elif isinstance(pattern, ast.MatchSequence):
+            for item in pattern.patterns:
+                self._visit_pattern(item)
+        elif isinstance(pattern, ast.MatchMapping):
+            for key in pattern.keys:
+                self.visit(key)
+            for key, item in zip(pattern.keys, pattern.patterns, strict=True):
+                key_path = self._pattern_key_path(subject_path, key)
+                self._visit_pattern(item, key_path)
+            if pattern.rest is not None:
+                self._clear_alias_name(pattern.rest)
+        elif isinstance(pattern, ast.MatchClass):
+            self._visit_match_class_pattern(pattern, subject_path)
+        elif isinstance(pattern, ast.MatchStar):
+            if pattern.name is not None:
+                self._clear_alias_name(pattern.name)
+        elif isinstance(pattern, ast.MatchAs):
+            if pattern.pattern is not None:
+                self._visit_pattern(pattern.pattern, subject_path)
+            if pattern.name is not None:
+                self._bind_pattern_name(pattern.name, subject_path)
+        elif isinstance(pattern, ast.MatchOr):
+            for item in pattern.patterns:
+                self._visit_pattern(item, subject_path)
+            for name in self._pattern_bound_names(pattern):
+                self._clear_alias_name(name)
+
+    def _visit_match_class_pattern(self, pattern: ast.MatchClass, subject_path: str) -> None:
+        self.visit(pattern.cls)
+        class_path = self._match_expression_path(pattern.cls)
+        for item in pattern.patterns:
+            self._visit_pattern(item)
+        for attr, item in zip(pattern.kwd_attrs, pattern.kwd_patterns, strict=True):
+            attr_path = self._pattern_attr_path(subject_path, class_path, attr)
+            self._check_pattern_attr(pattern, attr, attr_path)
+            self._visit_pattern(item, attr_path)
+
+    def _bind_pattern_name(self, name: str, alias_path: str) -> None:
+        if alias_path:
+            self.assigned_aliases[name] = alias_path
+            self.container_aliases.pop(name, None)
+        else:
+            self._clear_alias_name(name)
+
+    def _pattern_bound_names(self, pattern: ast.AST) -> set[str]:
+        names: set[str] = set()
+        if isinstance(pattern, ast.MatchAs):
+            if pattern.name is not None:
+                names.add(pattern.name)
+            if pattern.pattern is not None:
+                names.update(self._pattern_bound_names(pattern.pattern))
+        elif isinstance(pattern, ast.MatchStar):
+            if pattern.name is not None:
+                names.add(pattern.name)
+        elif isinstance(pattern, ast.MatchMapping):
+            if pattern.rest is not None:
+                names.add(pattern.rest)
+            for item in pattern.patterns:
+                names.update(self._pattern_bound_names(item))
+        elif isinstance(pattern, ast.MatchClass):
+            for item in pattern.patterns:
+                names.update(self._pattern_bound_names(item))
+            for item in pattern.kwd_patterns:
+                names.update(self._pattern_bound_names(item))
+        elif isinstance(pattern, ast.MatchOr):
+            for item in pattern.patterns:
+                names.update(self._pattern_bound_names(item))
+        elif isinstance(pattern, ast.MatchSequence):
+            for item in pattern.patterns:
+                names.update(self._pattern_bound_names(item))
+        return names
+
+    def _pattern_attr_path(self, subject_path: str, class_path: str, attr: str) -> str:
+        root = subject_path or class_path
+        if not root:
+            return attr
+        return f"{root}.{attr}"
+
+    def _pattern_key_path(self, subject_path: str, key: ast.AST | None) -> str:
+        literal_key = self._literal_subscript_key(key)
+        if subject_path and literal_key is not None:
+            return f"{subject_path}.{literal_key}"
+        return ""
+
+    def _check_pattern_attr(self, node: ast.AST, attr: str, attr_path: str) -> None:
+        if self._is_dunder_name(attr):
+            self._add(node, "dunder-access", f"dunder pattern attribute {attr} is not allowed")
+        elif self._is_private_name(attr):
+            self._add(node, "private-attribute", f"private pattern attribute {attr} is not allowed")
+        if self._is_blocked_attr_name(attr):
+            self._add(node, "blocked-attribute", f"pattern attribute {attr} is not allowed")
+        if self._is_blocked_path(attr_path):
+            self._add(node, "blocked-attribute", f"pattern attribute {attr_path} is not allowed")
 
     def _assignment_alias_path(self, value: ast.AST | None) -> str:
         if isinstance(value, ast.Name):
@@ -907,6 +1024,23 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._known_subscript_alias_path(node)
         if isinstance(node, ast.NamedExpr):
             return self._assignment_alias_path(node.value)
+        return ""
+
+    def _match_expression_path(self, node: ast.AST | None) -> str:
+        if isinstance(node, ast.Name):
+            return self._resolve_name(node.id)
+        if isinstance(node, ast.Attribute):
+            return self._attr_path(node)
+        if isinstance(node, ast.Subscript):
+            alias_path = self._known_subscript_alias_path(node)
+            if alias_path:
+                return alias_path
+            base_path = self._match_expression_path(node.value)
+            literal_key = self._literal_subscript_key(node.slice)
+            if base_path and literal_key is not None:
+                return f"{base_path}.{literal_key}"
+        if isinstance(node, ast.NamedExpr):
+            return self._match_expression_path(node.value)
         return ""
 
     def _resolve_name(self, name: str) -> str:

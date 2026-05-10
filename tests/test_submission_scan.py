@@ -229,6 +229,92 @@ class ModelSubmission(Model):
 
 
 @pytest.mark.parametrize(
+    ("pattern", "expected_code"),
+    [
+        ("object(__class__=bound)", "dunder-access"),
+        ("object(_secret=bound)", "private-attribute"),
+        ("object(open=bound)", "blocked-attribute"),
+        ("random._os(system=bound)", "private-attribute"),
+    ],
+)
+def test_match_class_keyword_attrs_reject_private_dunder_and_blocked_paths(
+    pattern: str,
+    expected_code: str,
+) -> None:
+    result = scan_source(
+        f"""
+import random
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        match tick:
+            case {pattern}:
+                return Signal(target_size=0)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert expected_code in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import enum\n"
+        "def unsafe(tick):\n"
+        "    match enum.bltns:\n"
+        "        case object(open=reader):\n"
+        "            return reader('/etc/passwd')\n"
+        "    return None\n",
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    match calendar.sys.modules['os']:\n"
+        "        case object(system=runner):\n"
+        "            return runner('id')\n"
+        "    return None\n",
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    match calendar.sys.modules:\n"
+        "        case {'os': os_mod}:\n"
+        "            return os_mod.system('id')\n"
+        "    return None\n",
+    ],
+)
+def test_match_patterns_binding_stdlib_helpers_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-reference"}
+
+
+def test_safe_match_class_keyword_candidate_remains_allowed() -> None:
+    result = scan_source(
+        """
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        match tick:
+            case object(weth_supply_apy=apy):
+                return Signal(target_size=0.1 if apy > 0 else 0.0)
+        return Signal(target_size=0)
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+@pytest.mark.parametrize(
     "snippet",
     [
         "from pandas import read_parquet\n"
