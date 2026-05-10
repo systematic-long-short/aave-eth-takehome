@@ -308,6 +308,55 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "from string import Formatter\n"
+        "def unsafe(tick):\n"
+        "    return Formatter().get_field('0.__class__', (tick,), {})\n",
+        "import string\n"
+        "def unsafe(tick):\n"
+        "    return string.Formatter().vformat('{0.__class__}', (tick,), {})\n",
+        "import string\n"
+        "def unsafe(tick):\n"
+        "    return string.Formatter().format('{0.__class__}', tick)\n",
+        "def unsafe(tick):\n"
+        "    return '{0.__class__}'.format(tick)\n",
+        "def unsafe(tick):\n"
+        "    return '{tick.__class__}'.format_map({'tick': tick})\n",
+    ],
+)
+def test_formatter_dynamic_field_access_is_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-import", "blocked-attribute-call", "blocked-method"}
+
+
+def test_string_module_safe_constants_remain_allowed() -> None:
+    result = scan_source(
+        """
+import string
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        alphabet = string.ascii_lowercase
+        return Signal(target_size=0.1 if "a" in alphabet else 0.0)
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import torch\n"
         "def unsafe(tick):\n    return torch.load('/tmp/model.pt')\n",
         "import torch\n"

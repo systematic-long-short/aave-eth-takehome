@@ -127,6 +127,7 @@ BLOCKED_ATTR_PATHS = frozenset({
     "polars.scan_parquet",
     "operator.attrgetter",
     "operator.methodcaller",
+    "string.Formatter",
     "time.sleep",
 })
 
@@ -284,7 +285,10 @@ BLOCKED_ATTR_NAMES = frozenset({
     "cwd",
     "dump",
     "expanduser",
+    "format",
+    "format_map",
     "fromfile",
+    "get_field",
     "get_handle",
     "home",
     "link",
@@ -334,6 +338,7 @@ BLOCKED_ATTR_NAMES = frozenset({
     "tofile",
     "touch",
     "unlink",
+    "vformat",
     "walk",
     "write_bytes",
     "write_text",
