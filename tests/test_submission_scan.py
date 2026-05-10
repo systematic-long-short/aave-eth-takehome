@@ -203,6 +203,39 @@ class ModelSubmission(Model):
     "snippet",
     [
         "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).to_html('/tmp/out.html')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).to_string(buf='/tmp/out.txt')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).to_markdown(buf='/tmp/out.md')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.ExcelWriter('/tmp/out.xlsx')\n",
+    ],
+)
+def test_pandas_path_buffer_writers_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method", "blocked-reference"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
         "def unsafe(tick):\n    return pd.io.common.os.system('id')\n",
         "import pandas as pd\n"
         "def unsafe(tick):\n    return pd.io.common.os.environ\n",

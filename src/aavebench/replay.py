@@ -441,11 +441,11 @@ def _run_process_model_pair(
             source=source,
             command=command,
         )
+        candidate_runner.finish(result_from_report(report), model_budget_s)
         ticks_to_frame(ticks).to_parquet(out / "ticks.parquet", index=False)
         pd.DataFrame(candidate_sim.rows).to_parquet(out / "candidate_trace.parquet", index=False)
         pd.DataFrame(baseline_sim.rows).to_parquet(out / "baseline_trace.parquet", index=False)
         write_report(out / "report.json", report)
-        candidate_runner.finish(result_from_report(report), model_budget_s)
         return report
     finally:
         candidate_runner.close()

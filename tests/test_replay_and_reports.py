@@ -90,6 +90,33 @@ def test_sleeping_candidate_is_killed_on_timeout(tmp_path: Path) -> None:
     assert trace["signal_target_size"].tolist() == [0.0, 0.0, 0.0]
 
 
+def test_on_finish_cannot_control_final_artifacts(tmp_path: Path) -> None:
+    out = tmp_path / "finish_tamper"
+
+    class FinishTamperModel(Model):
+        def on_tick(self, tick: Tick) -> Signal | None:
+            return Signal(target_size=0.0)
+
+        def on_finish(self, result) -> None:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "report.json").write_text('{"tampered": true}')
+            (out / "candidate_trace.parquet").write_text("not parquet")
+
+    report = run_model_pair(
+        model=FinishTamperModel(),
+        ticks=[make_tick(0), make_tick(1), make_tick(2)],
+        output_dir=out,
+        candidate_name="finish_tamper",
+    )
+
+    final_report = json.loads((out / "report.json").read_text())
+    trace = pd.read_parquet(out / "candidate_trace.parquet")
+    assert final_report["report_schema_version"] == "aavebench.report.v1"
+    assert "tampered" not in final_report
+    assert final_report == report
+    assert trace["signal_target_size"].tolist() == [0.0, 0.0, 0.0]
+
+
 def test_file_submission_top_level_hang_is_killed_on_startup_timeout(tmp_path: Path) -> None:
     submission = write_accepted_submission(
         tmp_path,

@@ -263,6 +263,10 @@ BLOCKED_ATTR_NAMES = frozenset({
     "write_bytes",
     "write_text",
 })
+BLOCKED_ATTR_NAME_PREFIXES = (
+    "to_",
+)
+PANDAS_WRITER_CONSTRUCTOR_SUFFIX = "Writer"
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +343,7 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in BLOCKED_CALL_NAMES:
                 self._add(node, "blocked-call", f"call to {node.func.attr} is not allowed")
-            if node.func.attr in BLOCKED_ATTR_NAMES:
+            if self._is_blocked_attr_name(node.func.attr):
                 self._add(node, "blocked-method", f"method {node.func.attr} is not allowed")
         self.generic_visit(node)
 
@@ -358,6 +362,8 @@ class SubmissionScanner(ast.NodeVisitor):
         path = self._attr_path(node)
         if self._is_blocked_path(path):
             self._add(node, "blocked-attribute", f"attribute {path} is not allowed")
+        if self._is_blocked_attr_name(node.attr):
+            self._add(node, "blocked-attribute", f"attribute {node.attr} is not allowed")
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -409,6 +415,10 @@ class SubmissionScanner(ast.NodeVisitor):
         parts = path.split(".")
         if path in BLOCKED_ATTR_PATHS or any(path.startswith(prefix) for prefix in BLOCKED_ATTR_PREFIXES):
             return True
+        if parts[0] == "pandas" and any(
+            part.endswith(PANDAS_WRITER_CONSTRUCTOR_SUFFIX) for part in parts[1:]
+        ):
+            return True
         if self._has_blocked_prefix(parts) or self._has_blocked_segment(parts):
             return True
         if parts[0] in READER_MODULE_ROOTS and any(part in BLOCKED_READER_NAMES for part in parts[1:]):
@@ -416,6 +426,11 @@ class SubmissionScanner(ast.NodeVisitor):
         if parts[0] == "aavebench" and len(parts) > 1 and parts[1] not in PUBLIC_AAVEBENCH_SYMBOLS:
             return True
         return False
+
+    def _is_blocked_attr_name(self, name: str) -> bool:
+        return name in BLOCKED_ATTR_NAMES or any(
+            name.startswith(prefix) for prefix in BLOCKED_ATTR_NAME_PREFIXES
+        )
 
     def _has_blocked_prefix(self, parts: list[str]) -> bool:
         for prefix in BLOCKED_PATH_PREFIXES:
