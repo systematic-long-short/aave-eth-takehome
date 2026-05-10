@@ -112,6 +112,49 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    return list(calendar.sys.modules['os'].scandir('/'))\n",
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    return list(calendar.sys.modules['os'].walk('/'))\n",
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    return calendar.sys.modules['os'].stat('/etc/passwd')\n",
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    return calendar.sys.modules['socket'].create_connection(('127.0.0.1', 9))\n",
+        "import dataclasses\n"
+        "def unsafe(tick):\n"
+        "    return dataclasses.inspect.getsource(object)\n",
+        "import enum\n"
+        "def unsafe(tick):\n"
+        "    return enum.bltns.open('/etc/passwd')\n",
+        "import calendar\n"
+        "def unsafe(tick):\n"
+        "    os_mod = calendar.sys.modules['os']\n"
+        "    return os_mod.symlink('/tmp/aavebench_audit_probe', '/tmp/aavebench_audit_link')\n",
+    ],
+)
+def test_stdlib_public_bridge_attributes_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method", "blocked-reference"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "from pandas import read_parquet\n"
         "def unsafe(tick):\n    return read_parquet('/tmp/private.parquet')\n",
         "from operator import attrgetter\n"

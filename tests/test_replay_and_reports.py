@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -10,7 +11,12 @@ import pandas as pd
 import pytest
 
 from aavebench import Model, Signal, Tick
-from aavebench.replay import CandidateStartupTimeout, run_model_pair, run_replay
+from aavebench.replay import (
+    CandidateStartupTimeout,
+    _prepare_final_artifact_paths,
+    run_model_pair,
+    run_replay,
+)
 from aavebench.reconciliation import reconcile
 from aavebench.submission_scan import scan_file
 from aavebench.validation import validate_run_artifacts
@@ -115,6 +121,57 @@ def test_on_finish_cannot_control_final_artifacts(tmp_path: Path) -> None:
     assert "tampered" not in final_report
     assert final_report == report
     assert trace["signal_target_size"].tolist() == [0.0, 0.0, 0.0]
+
+
+def test_on_finish_symlink_artifact_is_unlinked_before_final_writes(tmp_path: Path) -> None:
+    out = tmp_path / "finish_symlink"
+    outside_report = tmp_path / "outside_report.json"
+    outside_report.write_text('{"tampered": false}')
+
+    class FinishSymlinkModel(Model):
+        def on_tick(self, tick: Tick) -> Signal | None:
+            return Signal(target_size=0.0)
+
+        def on_finish(self, result) -> None:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "report.json").symlink_to(outside_report)
+
+    report = run_model_pair(
+        model=FinishSymlinkModel(),
+        ticks=[make_tick(0), make_tick(1), make_tick(2)],
+        output_dir=out,
+        candidate_name="finish_symlink",
+    )
+
+    report_path = out / "report.json"
+    final_report = json.loads(report_path.read_text())
+    assert not report_path.is_symlink()
+    assert outside_report.read_text() == '{"tampered": false}'
+    assert final_report == report
+
+
+def test_prepare_final_artifact_paths_unlinks_fifo(tmp_path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("mkfifo is not available on this platform")
+    out = tmp_path / "fifo_artifact"
+    out.mkdir()
+    fifo_path = out / "report.json"
+    os.mkfifo(fifo_path)
+
+    paths = _prepare_final_artifact_paths(out)
+
+    assert paths["report.json"] == out.resolve() / "report.json"
+    assert not fifo_path.exists()
+
+
+def test_prepare_final_artifact_paths_rejects_symlinked_output_dir(tmp_path: Path) -> None:
+    real_out = tmp_path / "real_out"
+    real_out.mkdir()
+    linked_out = tmp_path / "linked_out"
+    linked_out.symlink_to(real_out, target_is_directory=True)
+
+    with pytest.raises(RuntimeError, match="not a real directory"):
+        _prepare_final_artifact_paths(linked_out)
 
 
 def test_file_submission_top_level_hang_is_killed_on_startup_timeout(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import multiprocessing as mp
+import stat
 import sys
 import time
 from pathlib import Path
@@ -18,6 +19,14 @@ from aavebench.model import FLAT, MarketInfo, Model, RunResult, Signal, Tick, no
 from aavebench.reporting import build_report, result_from_report, write_report
 from aavebench.simulator import PaperSimulator
 from aavebench.submission_scan import scan_file
+
+
+FINAL_ARTIFACT_NAMES = (
+    "ticks.parquet",
+    "candidate_trace.parquet",
+    "baseline_trace.parquet",
+    "report.json",
+)
 
 
 def _decode_sequence(value: Any) -> tuple[float, ...]:
@@ -67,6 +76,41 @@ def ticks_to_frame(ticks: Sequence[Tick]) -> pd.DataFrame:
             record[name] = value
         records.append(record)
     return pd.DataFrame(records)
+
+
+def _prepare_final_artifact_paths(output_dir: Path) -> dict[str, Path]:
+    try:
+        output_mode = output_dir.lstat().st_mode
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"output path does not exist: {output_dir}") from exc
+    if stat.S_ISLNK(output_mode) or not stat.S_ISDIR(output_mode):
+        raise RuntimeError(f"unsafe output path is not a real directory: {output_dir}")
+
+    root = output_dir.resolve(strict=True)
+    artifact_paths = {name: root / name for name in FINAL_ARTIFACT_NAMES}
+    for path in artifact_paths.values():
+        if path.parent != root:
+            raise RuntimeError(f"artifact path {path} escapes output directory {root}")
+        _remove_existing_artifact_path(path)
+    return artifact_paths
+
+
+def _remove_existing_artifact_path(path: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode):
+        raise RuntimeError(f"unsafe artifact path is a directory: {path}")
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise RuntimeError(f"could not clear unsafe artifact path {path}: {exc}") from exc
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise RuntimeError(f"unsafe artifact path still exists after unlink: {path}")
 
 
 class CandidateStartupError(RuntimeError):
@@ -442,10 +486,12 @@ def _run_process_model_pair(
             command=command,
         )
         candidate_runner.finish(result_from_report(report), model_budget_s)
-        ticks_to_frame(ticks).to_parquet(out / "ticks.parquet", index=False)
-        pd.DataFrame(candidate_sim.rows).to_parquet(out / "candidate_trace.parquet", index=False)
-        pd.DataFrame(baseline_sim.rows).to_parquet(out / "baseline_trace.parquet", index=False)
-        write_report(out / "report.json", report)
+        candidate_runner.close()
+        artifact_paths = _prepare_final_artifact_paths(out)
+        ticks_to_frame(ticks).to_parquet(artifact_paths["ticks.parquet"], index=False)
+        pd.DataFrame(candidate_sim.rows).to_parquet(artifact_paths["candidate_trace.parquet"], index=False)
+        pd.DataFrame(baseline_sim.rows).to_parquet(artifact_paths["baseline_trace.parquet"], index=False)
+        write_report(artifact_paths["report.json"], report)
         return report
     finally:
         candidate_runner.close()
