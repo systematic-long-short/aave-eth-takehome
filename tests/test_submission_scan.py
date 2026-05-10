@@ -666,6 +666,24 @@ class ModelSubmission(Model):
         "import pandas as pd\n"
         "def unsafe(tick):\n"
         "    return (p := pd).compat.get_lzma_file()('/tmp/audit.xz', 'wb')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    libs = [x for x in [pd]]\n"
+        "    return libs[0].compat.get_lzma_file()('/tmp/audit.xz', 'wb')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = {0: x for x in [np]}\n"
+        "    return libs[0].f2py.crackfortran.openhook('/etc/passwd', 'r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = {x for x in [np]}\n"
+        "    for lib in libs:\n"
+        "        return lib.testing.temppath(dir='/tmp')\n"
+        "    return None\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = tuple(x for x in [np])\n"
+        "    return libs[0].f2py.crackfortran.openhook('/etc/passwd', 'r')\n",
     ],
 )
 def test_hidden_root_helper_subtrees_are_rejected(snippet: str) -> None:

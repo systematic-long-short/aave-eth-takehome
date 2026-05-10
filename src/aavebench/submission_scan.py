@@ -148,6 +148,20 @@ BLOCKED_PATH_PREFIXES = (
     "pandas.testing",
     "pandas.util",
 )
+BLOCKED_HELPER_PATH_SUFFIXES = (
+    "lib.format.open_memmap",
+    "f2py.crackfortran.openhook",
+    "testing.temppath",
+    "compat.get_lzma_file",
+    "DataFrame.eval",
+    "DataFrame.query",
+)
+BLOCKED_HELPER_PATH_LEAVES = frozenset({
+    "get_lzma_file",
+    "open_memmap",
+    "openhook",
+    "temppath",
+})
 THIRD_PARTY_SUBMODULE_IMPORT_ROOTS = frozenset({
     "numpy",
     "pandas",
@@ -574,6 +588,8 @@ class SubmissionScanner(ast.NodeVisitor):
             part.endswith(PANDAS_WRITER_CONSTRUCTOR_SUFFIX) for part in parts[1:]
         ):
             return True
+        if self._has_blocked_helper_suffix(parts):
+            return True
         if self._has_blocked_prefix(parts) or self._has_blocked_segment(parts):
             return True
         if parts[0] in READER_MODULE_ROOTS and any(part in BLOCKED_READER_NAMES for part in parts[1:]):
@@ -608,6 +624,17 @@ class SubmissionScanner(ast.NodeVisitor):
             if normalized in BLOCKED_PATH_SEGMENTS:
                 return True
             if any(normalized.startswith(prefix) for prefix in BLOCKED_PATH_SEGMENT_PREFIXES):
+                return True
+        return False
+
+    def _has_blocked_helper_suffix(self, parts: list[str]) -> bool:
+        if not parts:
+            return False
+        if parts[-1] in BLOCKED_HELPER_PATH_LEAVES:
+            return True
+        for suffix in BLOCKED_HELPER_PATH_SUFFIXES:
+            suffix_parts = suffix.split(".")
+            if len(parts) >= len(suffix_parts) and parts[-len(suffix_parts) :] == suffix_parts:
                 return True
         return False
 
