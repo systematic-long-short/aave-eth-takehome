@@ -15,7 +15,7 @@ if str(SRC) not in sys.path:
 
 from aavebench.clients import AaveV3Client, HyperliquidInfoClient  # noqa: E402
 from aavebench.marketdata import collect_live_ticks  # noqa: E402
-from aavebench.replay import load_model, load_ticks, run_model_pair  # noqa: E402
+from aavebench.replay import load_ticks, run_model_file_pair  # noqa: E402
 from aavebench.submission_scan import scan_file  # noqa: E402
 
 
@@ -29,25 +29,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", default=None)
     parser.add_argument("--starting-capital", type=float, default=1000.0)
     parser.add_argument("--allow-unsafe", action="store_true")
+    parser.add_argument("--model-budget-ms", type=float, default=500.0)
     args = parser.parse_args(argv)
 
     scan = scan_file(args.submission, enforce_filename=True)
     if not scan.accepted and not args.allow_unsafe:
         print(scan.to_json(), file=sys.stderr)
         return 2
-    model = load_model(args.submission, class_name=args.class_name)
     ticks = load_ticks(args.data) if args.data else collect_live_ticks(
         duration_s=args.duration,
         interval_s=args.interval,
         aave_client=AaveV3Client(),
         hyperliquid_client=HyperliquidInfoClient(),
     )
-    report = run_model_pair(
-        model=model,
+    report = run_model_file_pair(
+        model_file=args.submission,
+        class_name=args.class_name,
         ticks=ticks,
         output_dir=args.output_dir,
-        candidate_name=f"{Path(args.submission).name}:{args.class_name}",
         starting_capital=args.starting_capital,
+        model_budget_s=args.model_budget_ms / 1000.0,
         source="replay" if args.data else "live",
         command=sys.argv,
     )

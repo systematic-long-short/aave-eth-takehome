@@ -69,7 +69,17 @@ def ticks_to_frame(ticks: Sequence[Tick]) -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
-def load_model(path: str | Path, *, class_name: str = "ModelSubmission", config: dict[str, Any] | None = None) -> Model:
+class CandidateStartupError(RuntimeError):
+    """Candidate module import or construction failed before replay startup."""
+
+
+class CandidateStartupTimeout(TimeoutError):
+    """Candidate module import or construction exceeded the startup budget."""
+
+
+def _load_model_direct(
+    path: str | Path, *, class_name: str = "ModelSubmission", config: dict[str, Any] | None = None
+) -> Model:
     p = Path(path).resolve()
     module_name = f"_aavebench_candidate_{p.stem}_{abs(hash(str(p))) & 0xfffffff}"
     spec = importlib.util.spec_from_file_location(module_name, p)
@@ -85,6 +95,16 @@ def load_model(path: str | Path, *, class_name: str = "ModelSubmission", config:
     if not isinstance(model, Model):
         raise SystemExit(f"{class_name!r} must subclass aavebench.Model")
     return model
+
+
+def load_model(path: str | Path, *, class_name: str = "ModelSubmission", config: dict[str, Any] | None = None) -> Model:
+    """Load a trusted model file in-process.
+
+    Official file-based evaluator paths use ``run_model_file_pair`` so candidate
+    top-level code and constructors execute behind a killable process boundary.
+    """
+
+    return _load_model_direct(path, class_name=class_name, config=config)
 
 
 def _process_context() -> mp.context.BaseContext:
@@ -120,6 +140,27 @@ def _model_worker_loop(model: Model, connection: Any) -> None:
         connection.close()
 
 
+def _model_file_worker_loop(
+    path: str,
+    class_name: str,
+    config: dict[str, Any] | None,
+    connection: Any,
+) -> None:
+    try:
+        try:
+            model = _load_model_direct(path, class_name=class_name, config=config)
+        except SystemExit as exc:
+            connection.send(("error", str(exc)))
+            return
+        except BaseException as exc:  # noqa: BLE001 - candidate startup errors flatten the model.
+            connection.send(("error", repr(exc)))
+            return
+        connection.send(("ready", None))
+        _model_worker_loop(model, connection)
+    finally:
+        connection.close()
+
+
 class _ProcessModelRunner:
     """Persistent process boundary for candidate lifecycle calls.
 
@@ -129,12 +170,13 @@ class _ProcessModelRunner:
     recovered after terminating arbitrary candidate code.
     """
 
-    def __init__(self, model: Model) -> None:
+    def __init__(self, model: Model | None = None) -> None:
         self._ctx = _process_context()
         self._parent_conn: Any | None = None
         self._process: mp.Process | None = None
         self._disabled = False
-        self._start_process(model)
+        if model is not None:
+            self._start_process(model)
 
     def start(self, market_info: MarketInfo, budget_s: float) -> bool:
         response, timed_out = self._request("start", market_info, budget_s)
@@ -165,8 +207,11 @@ class _ProcessModelRunner:
         self._stop_process()
 
     def _start_process(self, model: Model) -> None:
+        self._launch_worker(_model_worker_loop, (model,))
+
+    def _launch_worker(self, target: Any, args: tuple[Any, ...]) -> None:
         parent_conn, child_conn = self._ctx.Pipe(duplex=True)
-        process = self._ctx.Process(target=_model_worker_loop, args=(model, child_conn), daemon=True)
+        process = self._ctx.Process(target=target, args=(*args, child_conn), daemon=True)
         process.start()
         child_conn.close()
         self._parent_conn = parent_conn
@@ -209,6 +254,44 @@ class _ProcessModelRunner:
         self._parent_conn = None
 
 
+class _FileProcessModelRunner(_ProcessModelRunner):
+    """Process runner that imports and constructs candidate files in the child."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        class_name: str = "ModelSubmission",
+        config: dict[str, Any] | None = None,
+        startup_timeout_s: float = 0.5,
+    ) -> None:
+        super().__init__()
+        candidate_path = str(Path(path).resolve())
+        self._launch_worker(_model_file_worker_loop, (candidate_path, class_name, config))
+        response, timed_out = self._wait_for_startup(startup_timeout_s)
+        if timed_out:
+            self._stop_process()
+            raise CandidateStartupTimeout(
+                f"candidate startup exceeded {startup_timeout_s:.3f}s while importing or constructing {candidate_path}"
+            )
+        if not response or response[0] != "ready":
+            self._stop_process()
+            detail = response[1] if response and len(response) > 1 else "candidate process exited before startup"
+            raise CandidateStartupError(f"candidate startup failed: {detail}")
+
+    def _wait_for_startup(self, budget_s: float) -> tuple[tuple[str, Any] | None, bool]:
+        if self._parent_conn is None or self._process is None:
+            return None, False
+        if self._parent_conn.poll(max(0.0, budget_s)):
+            try:
+                return self._parent_conn.recv(), False
+            except (BrokenPipeError, EOFError, OSError):
+                return ("error", "candidate process closed before startup completed"), False
+        if not self._process.is_alive():
+            return ("error", f"candidate process exited with code {self._process.exitcode}"), False
+        return None, True
+
+
 def run_model_pair(
     *,
     model: Model,
@@ -223,6 +306,68 @@ def run_model_pair(
 ) -> dict[str, Any]:
     if not ticks:
         raise ValueError("cannot replay an empty tick stream")
+    candidate_runner = _ProcessModelRunner(model)
+    return _run_process_model_pair(
+        candidate_runner=candidate_runner,
+        ticks=ticks,
+        output_dir=output_dir,
+        candidate_name=candidate_name,
+        starting_capital=starting_capital,
+        model_budget_s=model_budget_s,
+        source=source,
+        command=command,
+        baseline_model=baseline_model,
+    )
+
+
+def run_model_file_pair(
+    *,
+    model_file: str | Path,
+    class_name: str,
+    ticks: Sequence[Tick],
+    output_dir: str | Path,
+    starting_capital: float = 1000.0,
+    model_budget_s: float = 0.5,
+    startup_timeout_s: float | None = None,
+    source: str = "replay",
+    command: Sequence[str] | None = None,
+    baseline_model: Model | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not ticks:
+        raise ValueError("cannot replay an empty tick stream")
+    startup_budget = model_budget_s if startup_timeout_s is None else startup_timeout_s
+    candidate_runner = _FileProcessModelRunner(
+        model_file,
+        class_name=class_name,
+        config=config,
+        startup_timeout_s=startup_budget,
+    )
+    return _run_process_model_pair(
+        candidate_runner=candidate_runner,
+        ticks=ticks,
+        output_dir=output_dir,
+        candidate_name=f"{Path(model_file).name}:{class_name}",
+        starting_capital=starting_capital,
+        model_budget_s=model_budget_s,
+        source=source,
+        command=command,
+        baseline_model=baseline_model,
+    )
+
+
+def _run_process_model_pair(
+    *,
+    candidate_runner: _ProcessModelRunner,
+    ticks: Sequence[Tick],
+    output_dir: str | Path,
+    candidate_name: str,
+    starting_capital: float = 1000.0,
+    model_budget_s: float = 0.5,
+    source: str = "replay",
+    command: Sequence[str] | None = None,
+    baseline_model: Model | None = None,
+) -> dict[str, Any]:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     market_info = MarketInfo(
@@ -237,7 +382,6 @@ def run_model_pair(
         hyperliquid_coin=ticks[0].hyperliquid_coin,
     )
     baseline = baseline_model or CarryThresholdBaseline()
-    candidate_runner = _ProcessModelRunner(model)
     candidate_runner.start(market_info, model_budget_s)
     baseline.on_start(market_info)
     candidate_sim = PaperSimulator(starting_capital=starting_capital)
@@ -336,13 +480,12 @@ def run_replay(
     scan = scan_file(model_file)
     if not scan.accepted and not allow_unsafe:
         raise SystemExit(scan.to_json())
-    model = load_model(model_file, class_name=class_name)
     ticks = load_ticks(data)
-    return run_model_pair(
-        model=model,
+    return run_model_file_pair(
+        model_file=model_file,
+        class_name=class_name,
         ticks=ticks,
         output_dir=output_dir,
-        candidate_name=f"{Path(model_file).name}:{class_name}",
         starting_capital=starting_capital,
         model_budget_s=model_budget_s,
         source="replay",

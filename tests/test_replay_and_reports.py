@@ -7,10 +7,12 @@ import time
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from aavebench import Model, Signal, Tick
-from aavebench.replay import run_model_pair
+from aavebench.replay import CandidateStartupTimeout, run_model_pair, run_replay
 from aavebench.reconciliation import reconcile
+from aavebench.submission_scan import scan_file
 from aavebench.validation import validate_run_artifacts
 
 
@@ -38,6 +40,14 @@ def make_tick(sequence: int) -> Tick:
         perp_slippage_bps=0.0,
         spread_bps=0.0,
     )
+
+
+def write_accepted_submission(tmp_path: Path, source: str) -> Path:
+    submission = tmp_path / "model_submission.py"
+    submission.write_text(source)
+    scan = scan_file(submission, enforce_filename=True)
+    assert scan.accepted, scan.to_json()
+    return submission
 
 
 def test_run_model_pair_executes_signals_on_next_tick(tmp_path: Path) -> None:
@@ -78,6 +88,67 @@ def test_sleeping_candidate_is_killed_on_timeout(tmp_path: Path) -> None:
     assert elapsed < 1.0
     assert report["candidate"]["metrics"]["n_timeouts"] >= 1
     assert trace["signal_target_size"].tolist() == [0.0, 0.0, 0.0]
+
+
+def test_file_submission_top_level_hang_is_killed_on_startup_timeout(tmp_path: Path) -> None:
+    submission = write_accepted_submission(
+        tmp_path,
+        """
+from __future__ import annotations
+
+from aavebench import Model, Signal, Tick
+
+while True:
+    pass
+
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick) -> Signal | None:
+        return Signal(target_size=1.0)
+""",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(CandidateStartupTimeout, match="startup exceeded"):
+        run_replay(
+            model_file=submission,
+            class_name="ModelSubmission",
+            data=FIXTURE,
+            output_dir=tmp_path / "top_level_hang",
+            model_budget_s=0.05,
+        )
+    assert time.monotonic() - started < 1.5
+
+
+def test_file_submission_constructor_hang_is_killed_on_startup_timeout(tmp_path: Path) -> None:
+    submission = write_accepted_submission(
+        tmp_path,
+        """
+from __future__ import annotations
+
+from aavebench import Model, Signal, Tick
+
+
+class ModelSubmission(Model):
+    def __init__(self, config=None) -> None:
+        while True:
+            pass
+
+    def on_tick(self, tick: Tick) -> Signal | None:
+        return Signal(target_size=1.0)
+""",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(CandidateStartupTimeout, match="startup exceeded"):
+        run_replay(
+            model_file=submission,
+            class_name="ModelSubmission",
+            data=FIXTURE,
+            output_dir=tmp_path / "constructor_hang",
+            model_budget_s=0.05,
+        )
+    assert time.monotonic() - started < 1.5
 
 
 def test_replay_cli_report_schema_validation_and_reconciliation(tmp_path: Path) -> None:

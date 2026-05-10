@@ -15,7 +15,7 @@ if str(SRC) not in sys.path:
 
 from aavebench.clients import AaveV3Client, HyperliquidInfoClient  # noqa: E402
 from aavebench.marketdata import collect_live_ticks  # noqa: E402
-from aavebench.replay import load_model, load_ticks, run_model_pair  # noqa: E402
+from aavebench.replay import load_ticks, run_model_file_pair  # noqa: E402
 from aavebench.submission_scan import scan_file  # noqa: E402
 
 
@@ -36,7 +36,6 @@ def main(argv: list[str] | None = None) -> int:
     if not scan.accepted and not args.allow_unsafe:
         print(scan.to_json(), file=sys.stderr)
         return 2
-    model = load_model(args.submission, class_name=args.class_name)
     if args.data:
         ticks = load_ticks(args.data)
         source = "replay"
@@ -48,11 +47,11 @@ def main(argv: list[str] | None = None) -> int:
             hyperliquid_client=HyperliquidInfoClient(),
         )
         source = "live"
-    report = run_model_pair(
-        model=model,
+    report = run_model_file_pair(
+        model_file=args.submission,
+        class_name=args.class_name,
         ticks=ticks,
         output_dir=args.output_dir,
-        candidate_name=f"{Path(args.submission).name}:{args.class_name}",
         starting_capital=args.starting_capital,
         model_budget_s=args.model_budget_ms / 1000.0,
         source=source,
