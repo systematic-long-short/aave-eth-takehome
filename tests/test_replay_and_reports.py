@@ -5,6 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pandas as pd
+
+from aavebench import Model, Signal, Tick
+from aavebench.replay import run_model_pair
 from aavebench.reconciliation import reconcile
 from aavebench.validation import validate_run_artifacts
 
@@ -15,6 +19,41 @@ FIXTURE = ROOT / "tests/fixtures/recorded_eth_carry.parquet"
 
 def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, check=True)
+
+
+def make_tick(sequence: int) -> Tick:
+    return Tick(
+        ts=float(sequence),
+        sequence=sequence,
+        eth_oracle_price=2000.0,
+        eth_mark_price=2000.0,
+        eth_mid_price=2000.0,
+        eth_impact_bid=1999.9,
+        eth_impact_ask=2000.1,
+        weth_supply_apy=0.0,
+        hyperliquid_funding_rate=0.0,
+        spot_cost_bps=0.0,
+        perp_fee_bps=0.0,
+        perp_slippage_bps=0.0,
+        spread_bps=0.0,
+    )
+
+
+def test_run_model_pair_executes_signals_on_next_tick(tmp_path: Path) -> None:
+    class OneTickSignalModel(Model):
+        def on_tick(self, tick: Tick) -> Signal | None:
+            return Signal(target_size=1.0 if tick.sequence == 0 else 0.0)
+
+    out = tmp_path / "next_tick"
+    run_model_pair(
+        model=OneTickSignalModel(),
+        ticks=[make_tick(0), make_tick(1), make_tick(2)],
+        output_dir=out,
+        candidate_name="one_tick_signal",
+    )
+
+    trace = pd.read_parquet(out / "candidate_trace.parquet")
+    assert trace["target_size"].tolist()[:3] == [0.0, 1.0, 0.0]
 
 
 def test_replay_cli_report_schema_validation_and_reconciliation(tmp_path: Path) -> None:

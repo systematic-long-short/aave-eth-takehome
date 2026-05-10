@@ -5,6 +5,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from aavebench import CarryThresholdBaseline, FLAT, MarketInfo, Model, Signal, Tick
+from aavebench.model import normalize_signal
 
 
 def make_tick(**overrides) -> Tick:
@@ -34,13 +35,22 @@ def test_public_api_and_frozen_tick() -> None:
 def test_baseline_flattens_stale_and_sizes_positive_carry() -> None:
     baseline = CarryThresholdBaseline()
     baseline.on_start(MarketInfo())
-    assert baseline.on_tick(make_tick(aave_stale=True)) == FLAT
+    assert baseline.on_tick(
+        make_tick(aave_stale=True, weth_supply_apy=0.40, hyperliquid_funding_rate=0.00003)
+    ) == FLAT
     baseline = CarryThresholdBaseline()
     baseline.on_start(MarketInfo())
     signal = baseline.on_tick(make_tick(weth_supply_apy=0.04, hyperliquid_funding_rate=0.00003))
     assert signal is not None
     assert 0.0 <= signal.target_size <= 1.0
     assert signal.target_size > 0.0
+
+
+def test_candidate_signal_is_clamped_to_supported_range() -> None:
+    assert normalize_signal(Signal(target_size=2.5, confidence=-0.5)) == Signal(
+        target_size=1.0,
+        confidence=0.0,
+    )
 
 
 def test_model_submission_contract() -> None:
