@@ -305,6 +305,7 @@ class SubmissionScanner(ast.NodeVisitor):
     def __init__(self) -> None:
         self.findings: list[ScanFinding] = []
         self.import_aliases: dict[str, str] = {}
+        self.assigned_aliases: dict[str, str] = {}
         self.model_submission_classes = 0
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -358,7 +359,7 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if not isinstance(node.ctx, ast.Load):
             return
-        resolved = self.import_aliases.get(node.id, node.id)
+        resolved = self._resolve_name(node.id)
         if self._is_dunder_name(node.id):
             self._add(node, "dunder-reference", f"dunder name {node.id} is not allowed")
         if node.id in BLOCKED_CALL_NAMES:
@@ -379,14 +380,20 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self._check_assignment_target(target)
+        alias_path = self._assignment_alias_path(node.value)
+        for target in node.targets:
+            self._bind_assignment_alias(target, alias_path)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._check_assignment_target(node.target)
+        alias_path = self._assignment_alias_path(node.value)
+        self._bind_assignment_alias(node.target, alias_path)
         self.generic_visit(node)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self._check_assignment_target(node.target)
+        self._bind_assignment_alias(node.target, "")
         self.generic_visit(node)
 
     def _check_assignment_target(self, target: ast.AST) -> None:
@@ -479,6 +486,43 @@ class SubmissionScanner(ast.NodeVisitor):
             )
         )
 
+    def _bind_assignment_alias(self, target: ast.AST, alias_path: str) -> None:
+        if isinstance(target, ast.Name):
+            if alias_path:
+                self.assigned_aliases[target.id] = alias_path
+            else:
+                self.assigned_aliases.pop(target.id, None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self._bind_assignment_alias(item, "")
+
+    def _assignment_alias_path(self, value: ast.AST | None) -> str:
+        if isinstance(value, ast.Name):
+            return self._known_alias_path(value.id)
+        if isinstance(value, ast.Attribute):
+            return self._known_attr_alias_path(value)
+        return ""
+
+    def _known_attr_alias_path(self, node: ast.Attribute) -> str:
+        parts: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if not isinstance(cur, ast.Name):
+            return ""
+        root = self._known_alias_path(cur.id)
+        if not root:
+            return ""
+        parts.append(root)
+        return ".".join(reversed(parts))
+
+    def _known_alias_path(self, name: str) -> str:
+        return self.assigned_aliases.get(name, self.import_aliases.get(name, ""))
+
+    def _resolve_name(self, name: str) -> str:
+        return self._known_alias_path(name) or name
+
     def _attr_path(self, node: ast.AST) -> str:
         parts: list[str] = []
         cur = node
@@ -486,14 +530,14 @@ class SubmissionScanner(ast.NodeVisitor):
             parts.append(cur.attr)
             cur = cur.value
         if isinstance(cur, ast.Name):
-            parts.append(self.import_aliases.get(cur.id, cur.id))
+            parts.append(self._resolve_name(cur.id))
         return ".".join(reversed(parts))
 
     def _call_path(self, node: ast.AST) -> str:
         if isinstance(node, ast.Attribute):
             return self._attr_path(node)
         if isinstance(node, ast.Name):
-            return self.import_aliases.get(node.id, node.id)
+            return self._resolve_name(node.id)
         return ""
 
 

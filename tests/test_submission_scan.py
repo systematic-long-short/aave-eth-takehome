@@ -244,6 +244,56 @@ class ModelSubmission(Model):
     [
         "import numpy as np\n"
         "def unsafe(tick):\n"
+        "    n = np\n"
+        "    return n.load('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    n = np\n"
+        "    return n.memmap('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    n = np\n"
+        "    return n.fromfile('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    n = np\n"
+        "    return n.save('/tmp/audit.npy', ...)\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    f = np.lib.format\n"
+        "    return f.open_memmap('/tmp/x')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    p = pd\n"
+        "    return p.io.common.get_handle('/etc/passwd', 'r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    n = np\n"
+        "    q = n\n"
+        "    return q.load('/etc/passwd')\n",
+    ],
+)
+def test_assigned_library_alias_file_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
         "    return np.array([1]).tofile('/tmp/leak.bin')\n",
         "import numpy as np\n"
         "def unsafe(tick):\n"
