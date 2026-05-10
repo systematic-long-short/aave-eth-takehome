@@ -432,6 +432,7 @@ BLOCKED_SUBSCRIPT_CALL_KEY_PREFIXES = (
     "spawn",
 )
 PANDAS_WRITER_CONSTRUCTOR_SUFFIX = "Writer"
+MATCH_ARGS_NAME = "__match_args__"
 
 
 @dataclass(frozen=True, slots=True)
@@ -547,12 +548,14 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self._check_assignment_target(target)
+            self._check_match_args_definition(target, node.value)
         for target in node.targets:
             self._bind_assignment_value(target, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._check_assignment_target(node.target)
+        self._check_match_args_definition(node.target, node.value)
         self._bind_assignment_value(node.target, node.value)
         self.generic_visit(node)
 
@@ -623,6 +626,32 @@ class SubmissionScanner(ast.NodeVisitor):
                 self._check_assignment_target(item)
         elif isinstance(target, ast.Starred):
             self._check_assignment_target(target.value)
+
+    def _check_match_args_definition(self, target: ast.AST, value: ast.AST | None) -> None:
+        if not self._target_defines_name(target, MATCH_ARGS_NAME):
+            return
+        self._add(target, "dunder-assignment", "__match_args__ definitions are not allowed")
+        for attr_node in self._literal_string_nodes(value):
+            self._check_pattern_attr(attr_node, attr_node.value, attr_node.value)
+
+    def _target_defines_name(self, target: ast.AST, name: str) -> bool:
+        if isinstance(target, ast.Name):
+            return target.id == name
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return any(self._target_defines_name(item, name) for item in target.elts)
+        if isinstance(target, ast.Starred):
+            return self._target_defines_name(target.value, name)
+        return False
+
+    def _literal_string_nodes(self, node: ast.AST | None) -> tuple[ast.Constant, ...]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return (node,)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            string_nodes: list[ast.Constant] = []
+            for item in node.elts:
+                string_nodes.extend(self._literal_string_nodes(item))
+            return tuple(string_nodes)
+        return ()
 
     def _check_module(self, module: str, node: ast.AST) -> None:
         root = module.split(".")[0]
@@ -859,6 +888,12 @@ class SubmissionScanner(ast.NodeVisitor):
     def _visit_match_class_pattern(self, pattern: ast.MatchClass, subject_path: str) -> None:
         self.visit(pattern.cls)
         class_path = self._match_expression_path(pattern.cls)
+        if pattern.patterns:
+            self._add(
+                pattern,
+                "positional-match-class",
+                "positional class patterns are not allowed",
+            )
         for item in pattern.patterns:
             self._visit_pattern(item)
         for attr, item in zip(pattern.kwd_attrs, pattern.kwd_patterns, strict=True):

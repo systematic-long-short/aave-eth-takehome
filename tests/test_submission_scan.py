@@ -260,6 +260,76 @@ class ModelSubmission(Model):
 
 
 @pytest.mark.parametrize(
+    ("match_arg", "snippet"),
+    [
+        (
+            "__class__",
+            """
+class Probe:
+    __match_args__ = ("__class__",)
+
+def unsafe(tick):
+    probe = Probe()
+    match probe:
+        case Probe(bound):
+            return bound
+""",
+        ),
+        (
+            "__mro__",
+            """
+class ProbeMeta(type):
+    __match_args__ = ("__mro__",)
+
+class Probe(metaclass=ProbeMeta):
+    pass
+
+def unsafe(tick):
+    match Probe:
+        case ProbeMeta(bound):
+            return bound
+""",
+        ),
+        (
+            "__subclasses__",
+            """
+class ProbeMeta(type):
+    __match_args__ = ("__subclasses__",)
+
+class Probe(metaclass=ProbeMeta):
+    pass
+
+def unsafe(tick):
+    match Probe:
+        case ProbeMeta(bound):
+            return bound()
+""",
+        ),
+    ],
+)
+def test_match_class_positional_match_args_dunder_bypass_is_rejected(
+    match_arg: str,
+    snippet: str,
+) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "positional-match-class" in codes
+    assert "dunder-assignment" in codes
+    assert "dunder-access" in codes
+    assert match_arg in result.to_json()
+
+
+@pytest.mark.parametrize(
     "snippet",
     [
         "import enum\n"
