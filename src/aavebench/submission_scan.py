@@ -528,6 +528,8 @@ class SubmissionScanner(ast.NodeVisitor):
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._check_assignment_target(item)
+        elif isinstance(target, ast.Starred):
+            self._check_assignment_target(target.value)
 
     def _check_module(self, module: str, node: ast.AST) -> None:
         root = module.split(".")[0]
@@ -617,6 +619,22 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _bind_assignment_value(self, target: ast.AST, value: ast.AST | None) -> None:
         if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+            self._bind_sequence_assignment_value(target, value)
+            return
+
+        alias_path = self._assignment_alias_path(value)
+        container_aliases = self._container_alias_paths(value)
+        self._bind_assignment_alias(target, alias_path, container_aliases)
+
+    def _bind_sequence_assignment_value(
+        self,
+        target: ast.Tuple | ast.List,
+        value: ast.Tuple | ast.List,
+    ) -> None:
+        starred_indices = [
+            index for index, target_item in enumerate(target.elts) if isinstance(target_item, ast.Starred)
+        ]
+        if not starred_indices:
             if len(target.elts) != len(value.elts):
                 self._clear_assignment_alias(target)
                 return
@@ -624,9 +642,49 @@ class SubmissionScanner(ast.NodeVisitor):
                 self._bind_assignment_value(target_item, value_item)
             return
 
-        alias_path = self._assignment_alias_path(value)
-        container_aliases = self._container_alias_paths(value)
-        self._bind_assignment_alias(target, alias_path, container_aliases)
+        if len(starred_indices) != 1:
+            self._clear_assignment_alias(target)
+            return
+
+        starred_index = starred_indices[0]
+        required_values = len(target.elts) - 1
+        if len(value.elts) < required_values:
+            self._clear_assignment_alias(target)
+            return
+
+        leading_targets = target.elts[:starred_index]
+        trailing_targets = target.elts[starred_index + 1 :]
+        trailing_value_start = len(value.elts) - len(trailing_targets)
+
+        for target_item, value_item in zip(
+            leading_targets,
+            value.elts[:starred_index],
+            strict=True,
+        ):
+            self._bind_assignment_value(target_item, value_item)
+
+        self._bind_starred_assignment_value(
+            target.elts[starred_index],
+            value.elts[starred_index:trailing_value_start],
+        )
+
+        for target_item, value_item in zip(
+            trailing_targets,
+            value.elts[trailing_value_start:],
+            strict=True,
+        ):
+            self._bind_assignment_value(target_item, value_item)
+
+    def _bind_starred_assignment_value(self, target: ast.AST, values: list[ast.AST]) -> None:
+        if not isinstance(target, ast.Starred):
+            self._clear_assignment_alias(target)
+            return
+        container_aliases: dict[int | str, str] = {}
+        for index, item in enumerate(values):
+            alias_path = self._assignment_alias_path(item)
+            if alias_path:
+                container_aliases[index] = alias_path
+        self._bind_assignment_alias(target.value, "", container_aliases)
 
     def _bind_assignment_alias(
         self,
@@ -646,6 +704,8 @@ class SubmissionScanner(ast.NodeVisitor):
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._clear_assignment_alias(item)
+        elif isinstance(target, ast.Starred):
+            self._bind_assignment_alias(target.value, alias_path, container_aliases)
 
     def _clear_assignment_alias(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
@@ -654,6 +714,8 @@ class SubmissionScanner(ast.NodeVisitor):
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._clear_assignment_alias(item)
+        elif isinstance(target, ast.Starred):
+            self._clear_assignment_alias(target.value)
 
     def _assignment_alias_path(self, value: ast.AST | None) -> str:
         if isinstance(value, ast.Name):

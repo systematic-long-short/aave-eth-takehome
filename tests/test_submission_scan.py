@@ -276,8 +276,8 @@ from aavebench import Model, Signal, Tick
 
 class ModelSubmission(Model):
     def on_tick(self, tick: Tick):
-        values = array([tick.weth_supply_apy, np.float64(1.0)])
-        frame = DataFrame({"x": values})
+        values, *extra_values = (array([tick.weth_supply_apy, np.float64(1.0)]),)
+        frame, *extra_frames = (DataFrame({"x": values}),)
         return Signal(target_size=float(frame["x"].mean()))
 """
     )
@@ -590,6 +590,10 @@ class ModelSubmission(Model):
         "    return n.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
         "import numpy as np\n"
         "def unsafe(tick):\n"
+        "    n, *rest = (np,)\n"
+        "    return n.f2py.crackfortran.openhook('/etc/passwd', 'r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
         "    libs = [np]\n"
         "    return libs[0].f2py.crackfortran.openhook('/etc/passwd', 'r')\n",
         "import numpy as np\n"
@@ -600,6 +604,10 @@ class ModelSubmission(Model):
         "def unsafe(tick):\n"
         "    libs = [pd]\n"
         "    return libs[0].compat.get_lzma_file()('/tmp/audit.xz', 'wb')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    p, *rest = (pd,)\n"
+        "    return p.compat.get_lzma_file()('/tmp/audit.xz', 'wb')\n",
         "import numpy as np\n"
         "def unsafe(tick):\n"
         "    return (n := np).lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
