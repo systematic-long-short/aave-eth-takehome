@@ -78,7 +78,8 @@ def collect_live_ticks(
     hyperliquid_client,
     window_size: int = 300,
 ) -> list[Tick]:
-    deadline = time.time() + max(duration_s, 0.0)
+    target_span_s = max(duration_s, 0.0)
+    interval_s = max(interval_s, 0.0)
     sequence = 0
     ticks: list[Tick] = []
     oracle_window: deque[float] = deque(maxlen=window_size)
@@ -88,16 +89,16 @@ def collect_live_ticks(
     funding_window: deque[float] = deque(maxlen=window_size)
     last_aave: AaveReserveSnapshot | None = None
     last_hl: HyperliquidSnapshot | None = None
-    while time.time() <= deadline or not ticks:
-        now = time.time()
+    while True:
         try:
             last_aave = aave_client.fetch_weth_reserve()
         except Exception as exc:  # noqa: BLE001
-            last_aave = _stale_aave(last_aave, str(exc), now)
+            last_aave = _stale_aave(last_aave, str(exc), time.time())
         try:
             last_hl = hyperliquid_client.fetch_eth_snapshot()
         except Exception as exc:  # noqa: BLE001
-            last_hl = _stale_hyperliquid(last_hl, str(exc), now)
+            last_hl = _stale_hyperliquid(last_hl, str(exc), time.time())
+        tick_ts = time.time()
         oracle_window.append(last_hl.oracle_price)
         mark_window.append(last_hl.mark_price)
         mid_window.append(last_hl.mid_price)
@@ -106,7 +107,7 @@ def collect_live_ticks(
         ticks.append(
             build_tick(
                 sequence=sequence,
-                ts=now,
+                ts=tick_ts,
                 aave=last_aave,
                 hyperliquid=last_hl,
                 oracle_recent=oracle_window,
@@ -117,10 +118,12 @@ def collect_live_ticks(
             )
         )
         sequence += 1
-        sleep_for = min(interval_s, max(0.0, deadline - time.time()))
-        if sleep_for <= 0.0:
+        recorded_span_s = ticks[-1].ts - ticks[0].ts
+        if recorded_span_s >= target_span_s:
             break
-        time.sleep(sleep_for)
+        sleep_for = min(interval_s, target_span_s - recorded_span_s)
+        if sleep_for > 0.0:
+            time.sleep(sleep_for)
     return ticks
 
 
