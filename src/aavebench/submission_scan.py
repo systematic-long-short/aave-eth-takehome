@@ -599,6 +599,8 @@ class SubmissionScanner(ast.NodeVisitor):
         path = self._attr_path(node)
         if self._is_blocked_path(path):
             self._add(node, "blocked-attribute", f"attribute {path} is not allowed")
+        elif self._is_blocked_reader_writer_leaf(node.attr):
+            self._add(node, "blocked-attribute", f"attribute {node.attr} is not allowed")
         if self._is_blocked_attr_name(node.attr):
             self._add(node, "blocked-attribute", f"attribute {node.attr} is not allowed")
         self.generic_visit(node)
@@ -760,6 +762,9 @@ class SubmissionScanner(ast.NodeVisitor):
         return name in BLOCKED_ATTR_NAMES or any(
             name.startswith(prefix) for prefix in BLOCKED_ATTR_NAME_PREFIXES
         )
+
+    def _is_blocked_reader_writer_leaf(self, name: str) -> bool:
+        return name in BLOCKED_READER_NAMES or name.endswith(PANDAS_WRITER_CONSTRUCTOR_SUFFIX)
 
     def _is_dunder_name(self, name: str) -> bool:
         return len(name) > 4 and name.startswith("__") and name.endswith("__")

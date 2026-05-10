@@ -1401,6 +1401,85 @@ class ModelSubmission(Model):
     "snippet",
     [
         "import numpy as np\n"
+        "def numpy_root():\n"
+        "    return np\n"
+        "def unsafe(tick):\n"
+        "    return numpy_root().loadtxt('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def numpy_root():\n"
+        "    return np\n"
+        "def unsafe(tick):\n"
+        "    return numpy_root().genfromtxt('/etc/passwd')\n",
+        "import numpy as np\n"
+        "def numpy_root():\n"
+        "    return np\n"
+        "def unsafe(tick):\n"
+        "    return numpy_root().savetxt('/tmp/audit.txt', [1, 2, 3])\n",
+        "import numpy as np\n"
+        "def numpy_root():\n"
+        "    return np\n"
+        "def unsafe(tick):\n"
+        "    return numpy_root().savez('/tmp/audit.npz', values=[1, 2, 3])\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return (lambda: np)().loadtxt('/etc/passwd')\n",
+    ],
+)
+def test_function_return_hidden_numpy_reader_writer_leaves_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    return pandas_root().ExcelWriter('/tmp/out.xlsx')\n",
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    p = pandas_root()\n"
+        "    return p.ExcelWriter('/tmp/out.xlsx')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return (lambda: pd)().ExcelWriter('/tmp/out.xlsx')\n",
+    ],
+)
+def test_function_return_hidden_pandas_writer_constructors_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
         "def unsafe(tick):\n"
         "    return np.array([1]).tofile('/tmp/leak.bin')\n",
         "import numpy as np\n"
