@@ -591,6 +591,7 @@ class SubmissionScanner(ast.NodeVisitor):
         self.container_aliases: dict[str, ContainerAliases] = {}
         self.call_return_aliases: dict[str, str] = {}
         self.string_aliases: dict[str, str] = {}
+        self.string_attribute_aliases: dict[str, str] = {}
         self.pandas_method_aliases: dict[str, str] = {}
         self.tainted_callable_aliases: set[str] = set()
         self.tainted_callable_attributes: set[str] = set()
@@ -1415,10 +1416,21 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _bind_string_alias(self, target: ast.AST, value: str) -> None:
         if isinstance(target, ast.Name):
+            if self._in_class_body():
+                self._bind_string_class_attribute(target.id, value)
             if value:
                 self.string_aliases[target.id] = value
             else:
                 self.string_aliases.pop(target.id, None)
+            return
+        if isinstance(target, ast.Attribute):
+            attr_path = self._attribute_taint_path(target)
+            if not attr_path:
+                return
+            if value:
+                self.string_attribute_aliases[attr_path] = value
+            else:
+                self.string_attribute_aliases.pop(attr_path, None)
             return
         if isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
@@ -1426,6 +1438,14 @@ class SubmissionScanner(ast.NodeVisitor):
             return
         if isinstance(target, ast.Starred):
             self._bind_string_alias(target.value, value)
+
+    def _bind_string_class_attribute(self, name: str, value: str) -> None:
+        class_name = self.class_name_stack[-1]
+        for attr_path in (f"{class_name}.{name}", f"self.{name}", f"type(self).{name}"):
+            if value:
+                self.string_attribute_aliases[attr_path] = value
+            else:
+                self.string_attribute_aliases.pop(attr_path, None)
 
     def _bind_pandas_method_alias(self, target: ast.AST, method_name: str) -> None:
         if isinstance(target, ast.Name):
@@ -2308,6 +2328,11 @@ class SubmissionScanner(ast.NodeVisitor):
             return ""
         if isinstance(node, ast.Name):
             return self.string_aliases.get(node.id, "")
+        if isinstance(node, ast.Attribute):
+            attr_path = self._attribute_taint_path(node)
+            if attr_path:
+                return self.string_attribute_aliases.get(attr_path, "")
+            return ""
         if isinstance(node, ast.Subscript):
             entry = self._known_subscript_alias_entry(node)
             if isinstance(entry, StringValueEntry):

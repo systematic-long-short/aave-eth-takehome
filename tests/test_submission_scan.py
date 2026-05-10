@@ -1633,6 +1633,62 @@ class ModelSubmission(Model):
     "snippet",
     [
         "import pandas as pd\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.cb = 'to_csv'\n"
+        "        pd.DataFrame({'x': [1]}).apply(self.cb, args=('/tmp/aavebench_probe.csv',))\n"
+        "        return Signal(target_size=0)\n",
+        "import pandas as pd\n"
+        "class ModelSubmission(Model):\n"
+        "    cb = 'to_json'\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        pd.Series([1]).agg(self.cb, path_or_buf='/tmp/aavebench_probe.json')\n"
+        "        return Signal(target_size=0)\n",
+        "import pandas as pd\n"
+        "class CallbackStore:\n"
+        "    pass\n"
+        "CallbackStore.cb = 'to_json'\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        pd.Series([1]).agg(CallbackStore.cb, path_or_buf='/tmp/aavebench_probe.json')\n"
+        "        return Signal(target_size=0)\n",
+        "import pandas as pd\n"
+        "class ModelSubmission(Model):\n"
+        "    cb = 'to_pickle'\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        pd.DataFrame({'x': [1]}).pipe(type(self).cb, path='/tmp/aavebench_probe.pkl')\n"
+        "        return Signal(target_size=0)\n",
+        "import pandas as pd\n"
+        "class ModelSubmission(Model):\n"
+        "    cb = 'query'\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        pd.DataFrame({'x': [1]}).agg(ModelSubmission.cb, expr='x == 1')\n"
+        "        return Signal(target_size=0)\n",
+        "import pandas as pd\n"
+        "class ModelSubmission(Model):\n"
+        "    cb = 'eval'\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        apply = pd.DataFrame({'x': [1]}).apply\n"
+        "        apply(self.cb, expr='x + 1')\n"
+        "        return Signal(target_size=0)\n",
+    ],
+)
+def test_pandas_attribute_string_method_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-string-callback" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
         "def unsafe(tick):\n"
         "    apply = pd.DataFrame({'x': [1]}).apply\n"
         "    return apply('to_csv', args=('/tmp/aavebench_probe.csv',))\n",
