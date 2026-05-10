@@ -896,14 +896,12 @@ class SubmissionScanner(ast.NodeVisitor):
                 self.assigned_aliases.pop(name, None)
 
             if name in container_aliases:
-                self.container_aliases[name] = self._copy_container_aliases(container_aliases[name])
+                self._set_container_aliases(name, container_aliases[name])
             else:
-                self.container_aliases.pop(name, None)
+                self._clear_container_alias_name(name)
 
             if name in tainted_callable_aliases:
                 self.tainted_callable_aliases.add(name)
-            else:
-                self.tainted_callable_aliases.discard(name)
 
     def _target_bound_names(self, target: ast.AST) -> set[str]:
         if isinstance(target, ast.Name):
@@ -992,7 +990,6 @@ class SubmissionScanner(ast.NodeVisitor):
             alias_paths = [entry for entry in entries if isinstance(entry, str)]
             if len(alias_paths) == len(entries) and len(set(alias_paths)) == 1:
                 self._bind_assignment_alias(target, alias_paths[0])
-                self.tainted_callable_aliases.discard(target.id)
                 return
 
             nested_aliases = [entry for entry in entries if isinstance(entry, dict)]
@@ -1002,7 +999,6 @@ class SubmissionScanner(ast.NodeVisitor):
                     "",
                     self._copy_container_aliases(nested_aliases[0]),
                 )
-                self.tainted_callable_aliases.discard(target.id)
                 return
 
             self._clear_assignment_alias(target)
@@ -1054,10 +1050,7 @@ class SubmissionScanner(ast.NodeVisitor):
                 self.assigned_aliases[target.id] = alias_path
             else:
                 self.assigned_aliases.pop(target.id, None)
-            if container_aliases:
-                self.container_aliases[target.id] = container_aliases
-            else:
-                self.container_aliases.pop(target.id, None)
+            self._set_container_aliases(target.id, container_aliases)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._clear_assignment_alias(item)
@@ -1068,9 +1061,6 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(target, ast.Name):
             self._clear_alias_name(target.id)
         elif isinstance(target, ast.Attribute):
-            attr_path = self._attribute_taint_path(target)
-            if attr_path:
-                self.tainted_callable_attributes.discard(attr_path)
             self._clear_assignment_alias(target.value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
@@ -1080,23 +1070,60 @@ class SubmissionScanner(ast.NodeVisitor):
 
     def _clear_alias_name(self, name: str) -> None:
         self.assigned_aliases.pop(name, None)
+        self._clear_container_alias_name(name)
+
+    def _set_container_aliases(
+        self,
+        name: str,
+        container_aliases: ContainerAliases | None,
+    ) -> None:
+        if container_aliases:
+            aliases = self._copy_container_aliases(container_aliases)
+            existing_aliases = self.container_aliases.get(name)
+            if existing_aliases:
+                self._merge_tainted_container_aliases(aliases, existing_aliases)
+            self.container_aliases[name] = aliases
+            return
+        self._clear_container_alias_name(name)
+
+    def _clear_container_alias_name(self, name: str) -> None:
+        aliases = self.container_aliases.get(name)
+        if aliases and self._container_aliases_have_tainted_callable(aliases):
+            return
         self.container_aliases.pop(name, None)
-        self.tainted_callable_aliases.discard(name)
+
+    def _merge_tainted_container_aliases(
+        self,
+        target: ContainerAliases,
+        source: ContainerAliases,
+    ) -> None:
+        for key, entry in source.items():
+            if isinstance(entry, TaintedCallableEntry):
+                target[key] = entry
+            elif isinstance(entry, dict) and self._container_aliases_have_tainted_callable(entry):
+                target_entry = target.get(key)
+                if isinstance(target_entry, dict):
+                    self._merge_tainted_container_aliases(target_entry, entry)
+                else:
+                    target[key] = self._copy_container_aliases(entry)
+
+    def _container_aliases_have_tainted_callable(self, aliases: ContainerAliases) -> bool:
+        for entry in aliases.values():
+            if isinstance(entry, TaintedCallableEntry):
+                return True
+            if isinstance(entry, dict) and self._container_aliases_have_tainted_callable(entry):
+                return True
+        return False
 
     def _bind_tainted_callable_alias(self, target: ast.AST, source: str) -> None:
         if isinstance(target, ast.Name):
             if source:
                 self.tainted_callable_aliases.add(target.id)
-            else:
-                self.tainted_callable_aliases.discard(target.id)
             return
         if isinstance(target, ast.Attribute):
             attr_path = self._attribute_taint_path(target)
-            if attr_path:
-                if source:
-                    self.tainted_callable_attributes.add(attr_path)
-                else:
-                    self.tainted_callable_attributes.discard(attr_path)
+            if attr_path and source:
+                self.tainted_callable_attributes.add(attr_path)
             return
         if isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
@@ -1175,11 +1202,9 @@ class SubmissionScanner(ast.NodeVisitor):
             return
         if isinstance(subject_value, str):
             self._bind_assignment_alias(target, subject_value)
-            self.tainted_callable_aliases.discard(name)
             return
         if isinstance(subject_value, dict):
             self._bind_assignment_alias(target, "", self._copy_container_aliases(subject_value))
-            self.tainted_callable_aliases.discard(name)
             return
         if isinstance(subject_value, ast.AST):
             self._bind_assignment_value(target, subject_value)
@@ -1193,8 +1218,7 @@ class SubmissionScanner(ast.NodeVisitor):
             return
         if alias_path:
             self.assigned_aliases[name] = alias_path
-            self.container_aliases.pop(name, None)
-            self.tainted_callable_aliases.discard(name)
+            self._clear_container_alias_name(name)
         else:
             self._clear_alias_name(name)
 

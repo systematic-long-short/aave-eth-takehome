@@ -876,6 +876,53 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "class Probe:\n"
+        "    pass\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'mro': Probe.mro}\n"
+        "    fn = dispatch['mro']\n"
+        "    if False:\n"
+        "        fn = float\n"
+        "    return fn()\n",
+        "class Probe:\n"
+        "    pass\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'mro': Probe.mro}\n"
+        "    fn = dispatch['mro']\n"
+        "    for _ in []:\n"
+        "        fn = float\n"
+        "    return fn()\n",
+        "class Probe:\n"
+        "    pass\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'mro': Probe.mro}\n"
+        "    fn = dispatch['mro']\n"
+        "    try:\n"
+        "        pass\n"
+        "    except Exception:\n"
+        "        fn = float\n"
+        "    return fn()\n",
+    ],
+)
+def test_dynamic_callable_alias_taint_survives_control_flow_clobbers(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "def unsafe(tick):\n"
         "    dispatch = {'score': lambda value: value}\n"
         "    for fn in [dispatch['score']]:\n"
