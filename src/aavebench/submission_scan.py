@@ -288,6 +288,8 @@ BLOCKED_READER_NAMES = frozenset({
     "load",
     "loadtxt",
     "memmap",
+    "recfromcsv",
+    "recfromtxt",
     "read_clipboard",
     "read_csv",
     "read_excel",
@@ -562,6 +564,36 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
         self._check_assignment_target(node.target)
         self._bind_assignment_value(node.target, node.value)
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._check_assignment_target(node.target)
+        self._clear_assignment_alias(node.target)
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._check_assignment_target(node.target)
+        self._clear_assignment_alias(node.target)
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            if item.optional_vars is not None:
+                self._check_assignment_target(item.optional_vars)
+                self._clear_assignment_alias(item.optional_vars)
+        self.generic_visit(node)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        for item in node.items:
+            if item.optional_vars is not None:
+                self._check_assignment_target(item.optional_vars)
+                self._clear_assignment_alias(item.optional_vars)
+        self.generic_visit(node)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            self._check_assignment_target(target)
+            self._clear_assignment_alias(target)
         self.generic_visit(node)
 
     def _check_assignment_target(self, target: ast.AST) -> None:
@@ -903,6 +935,8 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._attr_path(node)
         if isinstance(node, ast.Name):
             return self._resolve_name(node.id)
+        if isinstance(node, ast.Subscript):
+            return self._known_subscript_alias_path(node)
         return ""
 
     def _blocked_subscript_call_key(self, node: ast.AST) -> str:

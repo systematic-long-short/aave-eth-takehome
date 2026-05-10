@@ -24,6 +24,82 @@ def test_unsafe_submission_rejects_imports_readers_and_mutation() -> None:
     assert "attribute-assignment" in codes
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        """
+from aavebench import Model, Signal, Tick
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        for tick.audit_probe in [1]:
+            pass
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        for value, tick.audit_probe in [(1, 2)]:
+            pass
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+async def unsafe_async(tick: Tick, stream):
+    async for tick.audit_probe in stream:
+        pass
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        with manager as tick.audit_probe:
+            pass
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        with manager as (value, tick.audit_probe):
+            pass
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+async def unsafe_async(tick: Tick, manager):
+    async with manager as tick.audit_probe:
+        pass
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        del tick.audit_probe
+        return Signal(target_size=0)
+""",
+        """
+from aavebench import Model, Signal, Tick
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        del (value, tick.audit_probe)
+        return Signal(target_size=0)
+""",
+    ],
+)
+def test_non_self_attribute_binding_targets_are_rejected(source: str) -> None:
+    result = scan_source(source)
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "attribute-assignment" in codes
+
+
 def test_dunder_and_dynamic_import_rejected() -> None:
     result = scan_source(
         """
@@ -519,6 +595,53 @@ class ModelSubmission(Model):
     codes = {finding.code for finding in result.findings}
     assert not result.accepted, result.to_json()
     assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.recfromcsv('/tmp/private.csv')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.recfromtxt('/tmp/private.txt')\n",
+        "from numpy import recfromcsv as reader\n"
+        "def unsafe(tick):\n"
+        "    return reader('/tmp/private.csv')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    reader = np.recfromtxt\n"
+        "    return reader('/tmp/private.txt')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    readers = [np.recfromcsv]\n"
+        "    return readers[0]('/tmp/private.csv')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    reader, = (np.recfromtxt,)\n"
+        "    return reader('/tmp/private.txt')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    readers = {'csv': np.recfromcsv}\n"
+        "    reader = readers['csv']\n"
+        "    return reader('/tmp/private.csv')\n",
+    ],
+)
+def test_numpy_legacy_reader_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-import", "blocked-reference"}
 
 
 @pytest.mark.parametrize(
