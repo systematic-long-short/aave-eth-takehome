@@ -66,6 +66,47 @@ def test_hyperliquid_payload_parsing() -> None:
     assert snapshot.funding_rate == 0.0000125
 
 
+def test_aave_payload_non_finite_numbers_fall_back_to_default() -> None:
+    payload = aave_payload()
+    reserve = payload["data"]["market"]["reserves"][0]
+    reserve["supplyAPY"] = "NaN"
+    reserve["borrowAPY"] = "Infinity"
+    reserve["totalSupply"] = "-Infinity"
+    reserve["supplyCap"] = "NaN"
+    payload["data"]["supplyAPYHistory"] = [{"apy": "Infinity"}]
+
+    snapshot = parse_aave_reserve_payload(payload, now=123.0)
+
+    assert snapshot.supply_apy == 0.0
+    assert snapshot.borrow_apy == 0.0
+    assert snapshot.total_supply == 0.0
+    assert snapshot.supply_cap == 0.0
+    assert snapshot.supply_apy_history == (0.0,)
+
+
+def test_hyperliquid_payload_non_finite_numbers_fall_back_to_default() -> None:
+    payload = hyperliquid_meta()
+    ctx = payload[1][1]
+    ctx["funding"] = "NaN"
+    ctx["oraclePx"] = "Infinity"
+    ctx["markPx"] = "-Infinity"
+    ctx["midPx"] = "NaN"
+    ctx["impactPxs"] = ["Infinity", "-Infinity"]
+    ctx["openInterest"] = "NaN"
+    ctx["premium"] = "Infinity"
+
+    snapshot = parse_hyperliquid_meta_and_ctxs(payload, now=123.0)
+
+    assert snapshot.oracle_price == 0.0
+    assert snapshot.mark_price == 0.0
+    assert snapshot.mid_price == 0.0
+    assert snapshot.impact_bid == 0.0
+    assert snapshot.impact_ask == 0.0
+    assert snapshot.funding_rate == 0.0
+    assert snapshot.open_interest == 0.0
+    assert snapshot.premium == 0.0
+
+
 def test_clients_use_mocked_http_boundary() -> None:
     calls = []
 

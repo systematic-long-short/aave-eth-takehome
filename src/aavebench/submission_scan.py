@@ -20,7 +20,12 @@ class TaintedCallableEntry:
     source: str
 
 
-ContainerAliasEntry = str | TaintedCallableEntry | dict[int | str, object]
+@dataclass(frozen=True, slots=True)
+class StringValueEntry:
+    value: str
+
+
+ContainerAliasEntry = str | TaintedCallableEntry | StringValueEntry | dict[int | str, object]
 ContainerAliases = dict[int | str, ContainerAliasEntry]
 
 FIRST_PARTY_ALLOWED = frozenset({
@@ -585,6 +590,8 @@ class SubmissionScanner(ast.NodeVisitor):
         self.sensitive_aliases: dict[str, str] = {}
         self.container_aliases: dict[str, ContainerAliases] = {}
         self.call_return_aliases: dict[str, str] = {}
+        self.string_aliases: dict[str, str] = {}
+        self.pandas_method_aliases: dict[str, str] = {}
         self.tainted_callable_aliases: set[str] = set()
         self.tainted_callable_attributes: set[str] = set()
         self.class_name_stack: list[str] = []
@@ -656,6 +663,8 @@ class SubmissionScanner(ast.NodeVisitor):
         if return_alias:
             self.call_return_aliases[node.name] = return_alias
         self._check_argument_defaults(node.args)
+        default_alias_state = self._capture_alias_state()
+        defaulted_names = self._bind_function_default_aliases(node.args)
         for decorator in node.decorator_list:
             self.visit(decorator)
         self.visit(node.args)
@@ -669,6 +678,7 @@ class SubmissionScanner(ast.NodeVisitor):
                 self.visit(statement)
         finally:
             self.function_depth -= 1
+            self._restore_alias_names(default_alias_state, defaulted_names)
 
     def visit_Call(self, node: ast.Call) -> None:
         path = self._call_path(node.func)
@@ -861,6 +871,22 @@ class SubmissionScanner(ast.NodeVisitor):
             if default is not None:
                 self._check_callable_default(arg.arg, default)
 
+    def _bind_function_default_aliases(self, arguments: ast.arguments) -> set[str]:
+        defaulted_names: set[str] = set()
+        positional_args = (*arguments.posonlyargs, *arguments.args)
+        defaulted_args = positional_args[len(positional_args) - len(arguments.defaults) :]
+        for arg, default in zip(defaulted_args, arguments.defaults, strict=True):
+            target = ast.Name(id=arg.arg, ctx=ast.Store())
+            self._bind_assignment_value(target, default)
+            defaulted_names.add(arg.arg)
+        for arg, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
+            if default is None:
+                continue
+            target = ast.Name(id=arg.arg, ctx=ast.Store())
+            self._bind_assignment_value(target, default)
+            defaulted_names.add(arg.arg)
+        return defaulted_names
+
     def _check_callable_default(self, name: str, default: ast.AST) -> None:
         tainted_source = self._callable_default_taint_source(default)
         if not tainted_source:
@@ -1012,8 +1038,12 @@ class SubmissionScanner(ast.NodeVisitor):
         alias_path = self._assignment_alias_path(value)
         container_aliases = self._container_alias_paths(value)
         tainted_callable_source = self._tainted_callable_source(value)
+        string_value = self._string_value(value)
+        pandas_method_name = self._pandas_higher_order_method_alias(value)
         self._bind_assignment_alias(target, alias_path, container_aliases)
         self._bind_tainted_callable_alias(target, tainted_callable_source)
+        self._bind_string_alias(target, string_value)
+        self._bind_pandas_method_alias(target, pandas_method_name)
         self._bind_call_return_alias(target, value)
 
     def _bind_iteration_target(self, target: ast.AST, iterable: ast.AST) -> None:
@@ -1050,6 +1080,8 @@ class SubmissionScanner(ast.NodeVisitor):
         dict[str, str],
         dict[str, ContainerAliases],
         dict[str, str],
+        dict[str, str],
+        dict[str, str],
         set[str],
     ]:
         return (
@@ -1060,6 +1092,8 @@ class SubmissionScanner(ast.NodeVisitor):
                 for name, aliases in self.container_aliases.items()
             },
             dict(self.call_return_aliases),
+            dict(self.string_aliases),
+            dict(self.pandas_method_aliases),
             set(self.tainted_callable_aliases),
         )
 
@@ -1070,6 +1104,8 @@ class SubmissionScanner(ast.NodeVisitor):
             dict[str, str],
             dict[str, ContainerAliases],
             dict[str, str],
+            dict[str, str],
+            dict[str, str],
             set[str],
         ],
         names: set[str],
@@ -1079,6 +1115,8 @@ class SubmissionScanner(ast.NodeVisitor):
             sensitive_aliases,
             container_aliases,
             call_return_aliases,
+            string_aliases,
+            pandas_method_aliases,
             tainted_callable_aliases,
         ) = state
         for name in names:
@@ -1101,6 +1139,16 @@ class SubmissionScanner(ast.NodeVisitor):
                 self.call_return_aliases[name] = call_return_aliases[name]
             else:
                 self.call_return_aliases.pop(name, None)
+
+            if name in string_aliases:
+                self.string_aliases[name] = string_aliases[name]
+            else:
+                self.string_aliases.pop(name, None)
+
+            if name in pandas_method_aliases:
+                self.pandas_method_aliases[name] = pandas_method_aliases[name]
+            else:
+                self.pandas_method_aliases.pop(name, None)
 
             if name in tainted_callable_aliases:
                 self.tainted_callable_aliases.add(name)
@@ -1192,6 +1240,12 @@ class SubmissionScanner(ast.NodeVisitor):
             alias_paths = [entry for entry in entries if isinstance(entry, str)]
             if len(alias_paths) == len(entries) and len(set(alias_paths)) == 1:
                 self._bind_assignment_alias(target, alias_paths[0])
+                return
+
+            string_values = [entry.value for entry in entries if isinstance(entry, StringValueEntry)]
+            if len(string_values) == len(entries) and len(set(string_values)) == 1:
+                self._bind_assignment_alias(target, "", None)
+                self._bind_string_alias(target, string_values[0])
                 return
 
             nested_aliases = [entry for entry in entries if isinstance(entry, dict)]
@@ -1293,6 +1347,8 @@ class SubmissionScanner(ast.NodeVisitor):
     def _clear_alias_name(self, name: str) -> None:
         self.assigned_aliases.pop(name, None)
         self.call_return_aliases.pop(name, None)
+        self.string_aliases.pop(name, None)
+        self.pandas_method_aliases.pop(name, None)
         self._clear_container_alias_name(name)
 
     def _set_container_aliases(
@@ -1356,6 +1412,41 @@ class SubmissionScanner(ast.NodeVisitor):
             return
         if isinstance(target, ast.Starred):
             self._bind_tainted_callable_alias(target.value, source)
+
+    def _bind_string_alias(self, target: ast.AST, value: str) -> None:
+        if isinstance(target, ast.Name):
+            if value:
+                self.string_aliases[target.id] = value
+            else:
+                self.string_aliases.pop(target.id, None)
+            return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self._bind_string_alias(item, "")
+            return
+        if isinstance(target, ast.Starred):
+            self._bind_string_alias(target.value, value)
+
+    def _bind_pandas_method_alias(self, target: ast.AST, method_name: str) -> None:
+        if isinstance(target, ast.Name):
+            if method_name:
+                self.pandas_method_aliases[target.id] = method_name
+            else:
+                self.pandas_method_aliases.pop(target.id, None)
+            return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self._bind_pandas_method_alias(item, "")
+            return
+        if isinstance(target, ast.Starred):
+            self._bind_pandas_method_alias(target.value, method_name)
+
+    def _pandas_higher_order_method_alias(self, value: ast.AST | None) -> str:
+        if isinstance(value, ast.Attribute) and value.attr in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS:
+            return value.attr
+        if isinstance(value, ast.NamedExpr):
+            return self._pandas_higher_order_method_alias(value.value)
+        return ""
 
     def _in_class_body(self) -> bool:
         return bool(self.class_name_stack) and self.function_depth == 0
@@ -1716,6 +1807,10 @@ class SubmissionScanner(ast.NodeVisitor):
         if alias_path:
             return alias_path
 
+        string_value = self._string_value(item)
+        if string_value:
+            return StringValueEntry(string_value)
+
         tainted_source = self._container_item_taint_source(item)
         if tainted_source:
             return TaintedCallableEntry(tainted_source)
@@ -2043,9 +2138,10 @@ class SubmissionScanner(ast.NodeVisitor):
                 target = self._tainted_callable_source(keyword.value)
                 if target:
                     return f"{path}({keyword.arg}={target})"
-        if isinstance(node.func, ast.Attribute):
-            method_path = path or node.func.attr
-            for index in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS.get(node.func.attr, ()):
+        method_name = self._higher_order_method_name(node.func)
+        if method_name:
+            method_path = path or method_name
+            for index in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS.get(method_name, ()):
                 if len(node.args) <= index:
                     continue
                 target = self._tainted_callable_source(node.args[index])
@@ -2053,7 +2149,7 @@ class SubmissionScanner(ast.NodeVisitor):
                     return f"{method_path}({target})"
 
             method_keyword_names = HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS.get(
-                node.func.attr,
+                method_name,
                 frozenset(),
             )
             for keyword in node.keywords:
@@ -2064,9 +2160,7 @@ class SubmissionScanner(ast.NodeVisitor):
         return ""
 
     def _blocked_higher_order_string_callback_dispatch(self, node: ast.Call) -> str:
-        if not isinstance(node.func, ast.Attribute):
-            return ""
-        method_name = node.func.attr
+        method_name = self._higher_order_method_name(node.func)
         if method_name not in PANDAS_STRING_DISPATCH_METHODS:
             return ""
 
@@ -2074,7 +2168,7 @@ class SubmissionScanner(ast.NodeVisitor):
         for index in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS.get(method_name, ()):
             if len(node.args) <= index:
                 continue
-            blocked_callback = self._blocked_literal_string_callback(node.args[index])
+            blocked_callback = self._blocked_string_callback(node.args[index])
             if blocked_callback:
                 return f"{method_path}({blocked_callback})"
 
@@ -2085,32 +2179,40 @@ class SubmissionScanner(ast.NodeVisitor):
         for keyword in node.keywords:
             if keyword.arg not in method_keyword_names:
                 continue
-            blocked_callback = self._blocked_literal_string_callback(keyword.value)
+            blocked_callback = self._blocked_string_callback(keyword.value)
             if blocked_callback:
                 return f"{method_path}({keyword.arg}={blocked_callback})"
         return ""
 
-    def _blocked_literal_string_callback(self, node: ast.AST) -> str:
-        for callback_name in self._literal_callback_strings(node):
+    def _higher_order_method_name(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if isinstance(node, ast.Name):
+            return self.pandas_method_aliases.get(node.id, "")
+        if isinstance(node, ast.NamedExpr):
+            return self._higher_order_method_name(node.value)
+        return ""
+
+    def _blocked_string_callback(self, node: ast.AST) -> str:
+        for callback_name in self._callback_strings(node):
             if self._is_blocked_string_callback_name(callback_name):
                 return repr(callback_name)
         return ""
 
-    def _literal_callback_strings(self, node: ast.AST) -> tuple[str, ...]:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return (node.value,)
+    def _callback_strings(self, node: ast.AST) -> tuple[str, ...]:
+        string_value = self._string_value(node)
+        if string_value:
+            return (string_value,)
         if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
             callback_names: list[str] = []
             for item in node.elts:
-                callback_names.extend(self._literal_callback_strings(item))
+                callback_names.extend(self._callback_strings(item))
             return tuple(callback_names)
         if isinstance(node, ast.Dict):
             callback_names = []
             for value in node.values:
-                callback_names.extend(self._literal_callback_strings(value))
+                callback_names.extend(self._callback_strings(value))
             return tuple(callback_names)
-        if isinstance(node, ast.NamedExpr):
-            return self._literal_callback_strings(node.value)
         return ()
 
     def _is_blocked_string_callback_name(self, name: str) -> bool:
@@ -2180,6 +2282,60 @@ class SubmissionScanner(ast.NodeVisitor):
             return entry
         if entry is None and len(node.args) >= 2:
             return self._assignment_alias_path(node.args[1])
+        return ""
+
+    def _string_value(self, node: ast.AST | None) -> str:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            parts: list[str] = []
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                    continue
+                if isinstance(value, ast.FormattedValue):
+                    formatted = self._string_value(value.value)
+                    if formatted:
+                        parts.append(formatted)
+                        continue
+                return ""
+            return "".join(parts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self._string_value(node.left)
+            right = self._string_value(node.right)
+            if left and right:
+                return left + right
+            return ""
+        if isinstance(node, ast.Name):
+            return self.string_aliases.get(node.id, "")
+        if isinstance(node, ast.Subscript):
+            entry = self._known_subscript_alias_entry(node)
+            if isinstance(entry, StringValueEntry):
+                return entry.value
+            return ""
+        if isinstance(node, ast.Call):
+            return self._known_get_call_string_value(node)
+        if isinstance(node, ast.NamedExpr):
+            return self._string_value(node.value)
+        return ""
+
+    def _known_get_call_string_value(self, node: ast.Call) -> str:
+        if not self._is_get_dispatch_call(node) or not node.args:
+            return ""
+        key = self._get_call_key(node)
+        if key is None:
+            return ""
+        get_func = node.func
+        if not isinstance(get_func, ast.Attribute):
+            return ""
+        container = self._expression_container_aliases(get_func.value)
+        if not container:
+            container = self._container_alias_paths(get_func.value)
+        entry = container.get(key)
+        if isinstance(entry, StringValueEntry):
+            return entry.value
+        if entry is None and len(node.args) >= 2:
+            return self._string_value(node.args[1])
         return ""
 
     def _get_call_key(self, node: ast.Call) -> int | str | None:

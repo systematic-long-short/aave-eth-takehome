@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +58,9 @@ class HyperliquidSnapshot:
 
 
 def _number(value: Any, default: float = 0.0) -> float:
+    def finite_or_default(numeric: float) -> float:
+        return numeric if math.isfinite(numeric) else default
+
     if value is None:
         return default
     if isinstance(value, dict):
@@ -69,15 +73,15 @@ def _number(value: Any, default: float = 0.0) -> float:
         if text.endswith("%"):
             text = text[:-1]
             try:
-                return float(text) / 100.0
+                return finite_or_default(float(text) / 100.0)
             except ValueError:
                 return default
         try:
-            return float(text)
+            return finite_or_default(float(text))
         except ValueError:
             return default
     try:
-        return float(value)
+        return finite_or_default(float(value))
     except (TypeError, ValueError):
         return default
 

@@ -1577,6 +1577,88 @@ class ModelSubmission(Model):
     assert "blocked-string-callback" in codes
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    name = 'to_csv'\n"
+        "    return pd.DataFrame({'x': [1]}).apply(name, args=('/tmp/aavebench_probe.csv',))\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    name = f\"to_{'json'}\"\n"
+        "    return pd.Series([1]).agg(name, path_or_buf='/tmp/aavebench_probe.json')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    prefix = 'to_'\n"
+        "    name = prefix + 'pickle'\n"
+        "    return pd.DataFrame({'x': [1]}).pipe(name, path='/tmp/aavebench_probe.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).apply((name := 'query'), expr='x == 1')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick, name='to_csv'):\n"
+        "    return pd.DataFrame({'x': [1]}).apply(name, args=('/tmp/aavebench_probe.csv',))\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    name: str = 'eval'\n"
+        "    return pd.DataFrame({'x': [1]}).apply(name, expr='x + 1')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    callbacks = {'writer': 'to_json'}\n"
+        "    return pd.Series([1]).agg(callbacks['writer'], path_or_buf='/tmp/aavebench_probe.json')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    callbacks = {'writer': 'to_pickle'}\n"
+        "    return pd.DataFrame({'x': [1]}).pipe(func=callbacks.get('writer'), path='/tmp/aavebench_probe.pkl')\n",
+    ],
+)
+def test_pandas_computed_string_method_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-string-callback" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    apply = pd.DataFrame({'x': [1]}).apply\n"
+        "    return apply('to_csv', args=('/tmp/aavebench_probe.csv',))\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    pipe = pd.DataFrame({'x': [1]}).pipe\n"
+        "    callback = 'to_' + 'pickle'\n"
+        "    return pipe(callback, path='/tmp/aavebench_probe.pkl')\n",
+    ],
+)
+def test_pandas_bound_method_string_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-string-callback" in codes
+
+
 def test_statically_safe_pandas_method_callback_remains_allowed() -> None:
     result = scan_source(
         """
