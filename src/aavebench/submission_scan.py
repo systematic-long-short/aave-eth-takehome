@@ -7,6 +7,9 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+ContainerAliasEntry = str | dict[int | str, object]
+ContainerAliases = dict[int | str, ContainerAliasEntry]
+
 FIRST_PARTY_ALLOWED = frozenset({
     "aavebench",
 })
@@ -417,7 +420,7 @@ class SubmissionScanner(ast.NodeVisitor):
         self.findings: list[ScanFinding] = []
         self.import_aliases: dict[str, str] = {}
         self.assigned_aliases: dict[str, str] = {}
-        self.container_aliases: dict[str, dict[int | str, str]] = {}
+        self.container_aliases: dict[str, ContainerAliases] = {}
         self.model_submission_classes = 0
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -690,7 +693,7 @@ class SubmissionScanner(ast.NodeVisitor):
         self,
         target: ast.AST,
         alias_path: str,
-        container_aliases: dict[int | str, str] | None = None,
+        container_aliases: ContainerAliases | None = None,
     ) -> None:
         if isinstance(target, ast.Name):
             if alias_path:
@@ -728,25 +731,47 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._assignment_alias_path(value.value)
         return ""
 
-    def _container_alias_paths(self, value: ast.AST | None) -> dict[int | str, str]:
+    def _container_alias_paths(self, value: ast.AST | None) -> ContainerAliases:
         if isinstance(value, (ast.Tuple, ast.List)):
-            paths: dict[int | str, str] = {}
+            paths: ContainerAliases = {}
             for index, item in enumerate(value.elts):
-                alias_path = self._assignment_alias_path(item)
-                if alias_path:
-                    paths[index] = alias_path
+                self._bind_container_item_alias(paths, index, item)
             return paths
         if isinstance(value, ast.Dict):
-            paths = {}
+            paths: ContainerAliases = {}
             for key_node, item in zip(value.keys, value.values, strict=True):
                 key = self._literal_subscript_key(key_node)
                 if key is None:
                     continue
-                alias_path = self._assignment_alias_path(item)
-                if alias_path:
-                    paths[key] = alias_path
+                self._bind_container_item_alias(paths, key, item)
             return paths
+        expression_container = self._expression_container_aliases(value)
+        if expression_container:
+            return self._copy_container_aliases(expression_container)
         return {}
+
+    def _bind_container_item_alias(
+        self,
+        paths: ContainerAliases,
+        key: int | str,
+        item: ast.AST,
+    ) -> None:
+        alias_path = self._assignment_alias_path(item)
+        if alias_path:
+            paths[key] = alias_path
+            return
+        nested_aliases = self._container_alias_paths(item)
+        if nested_aliases:
+            paths[key] = nested_aliases
+
+    def _copy_container_aliases(self, aliases: ContainerAliases) -> ContainerAliases:
+        copied: ContainerAliases = {}
+        for key, value in aliases.items():
+            if isinstance(value, dict):
+                copied[key] = self._copy_container_aliases(value)
+            else:
+                copied[key] = value
+        return copied
 
     def _known_attr_alias_path(self, node: ast.Attribute) -> str:
         parts: list[str] = []
@@ -761,14 +786,30 @@ class SubmissionScanner(ast.NodeVisitor):
         return ".".join(reversed(parts))
 
     def _known_subscript_alias_path(self, node: ast.Subscript) -> str:
+        entry = self._known_subscript_alias_entry(node)
+        if isinstance(entry, str):
+            return entry
+        return ""
+
+    def _known_subscript_alias_entry(self, node: ast.Subscript) -> ContainerAliasEntry | None:
         key = self._literal_subscript_key(node.slice)
         if key is None:
-            return ""
-        if isinstance(node.value, ast.Name):
-            return self.container_aliases.get(node.value.id, {}).get(key, "")
-        if isinstance(node.value, ast.NamedExpr):
-            return self._container_alias_paths(node.value.value).get(key, "")
-        return ""
+            return None
+        container = self._expression_container_aliases(node.value)
+        if not container:
+            return None
+        return container.get(key)
+
+    def _expression_container_aliases(self, node: ast.AST | None) -> ContainerAliases:
+        if isinstance(node, ast.Name):
+            return self.container_aliases.get(node.id, {})
+        if isinstance(node, ast.NamedExpr):
+            return self._container_alias_paths(node.value)
+        if isinstance(node, ast.Subscript):
+            entry = self._known_subscript_alias_entry(node)
+            if isinstance(entry, dict):
+                return entry
+        return {}
 
     def _known_alias_path(self, name: str) -> str:
         return self.assigned_aliases.get(name, self.import_aliases.get(name, ""))

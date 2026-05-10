@@ -600,6 +600,18 @@ class ModelSubmission(Model):
         "def unsafe(tick):\n"
         "    libs = [np]\n"
         "    return libs[0].testing.temppath(dir='/tmp')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = [[np]]\n"
+        "    return libs[0][0].f2py.crackfortran.openhook('/etc/passwd', 'r')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    libs = ((pd,),)\n"
+        "    return libs[0][0].compat.get_lzma_file()('/tmp/audit.xz', 'wb')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = {'outer': {'inner': np}}\n"
+        "    return libs['outer']['inner'].testing.temppath(dir='/tmp')\n",
         "import pandas as pd\n"
         "def unsafe(tick):\n"
         "    libs = [pd]\n"
