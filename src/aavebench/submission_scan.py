@@ -148,25 +148,37 @@ BLOCKED_LOADER_METHODS = frozenset({
 })
 BLOCKED_PATH_SEGMENTS = frozenset({
     "__builtins__",
+    "cdll",
     "client",
     "connection",
+    "ctypes",
+    "ctypeslib",
+    "dlopen",
+    "dlsym",
     "dump",
     "environ",
     "execv",
     "execve",
     "file",
     "fileio",
+    "find_library",
     "fork",
     "getenv",
     "http",
     "httpx",
+    "libraryloader",
     "loader",
+    "load_library",
+    "loadlibrary",
     "ntpath",
+    "oledll",
     "open",
     "os",
     "pathlib",
     "popen",
     "posixpath",
+    "pydll",
+    "pythonapi",
     "putenv",
     "read",
     "readline",
@@ -181,6 +193,7 @@ BLOCKED_PATH_SEGMENTS = frozenset({
     "urllib",
     "urlopen",
     "urlretrieve",
+    "windll",
     "write",
     "writelines",
 }) | BLOCKED_LOADER_METHODS
@@ -194,6 +207,7 @@ BLOCKED_CASE_SENSITIVE_PATH_SEGMENTS = frozenset({
     "WindowsPath",
 })
 BLOCKED_PATH_SEGMENT_PREFIXES = (
+    "loadlibrary",
     "read_",
     "save_",
     "write_",
@@ -294,6 +308,41 @@ BLOCKED_ATTR_NAMES = frozenset({
 BLOCKED_ATTR_NAME_PREFIXES = (
     "to_",
 )
+BLOCKED_SUBSCRIPT_CALL_KEYS = frozenset({
+    "__import__",
+    "chmod",
+    "chown",
+    "compile",
+    "eval",
+    "exec",
+    "fork",
+    "getenv",
+    "getpid",
+    "getppid",
+    "kill",
+    "killpg",
+    "listdir",
+    "mkdir",
+    "open",
+    "popen",
+    "putenv",
+    "remove",
+    "removedirs",
+    "rename",
+    "replace",
+    "rmdir",
+    "scandir",
+    "socket",
+    "stat",
+    "system",
+    "unlink",
+    "walk",
+})
+BLOCKED_SUBSCRIPT_CALL_KEY_PREFIXES = (
+    "exec",
+    "posix_spawn",
+    "spawn",
+)
 PANDAS_WRITER_CONSTRUCTOR_SUFFIX = "Writer"
 
 
@@ -365,10 +414,17 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         path = self._call_path(node.func)
         raw_name = node.func.id if isinstance(node.func, ast.Name) else ""
+        subscript_key = self._blocked_subscript_call_key(node.func)
         if raw_name in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
         if self._is_blocked_path(path):
             self._add(node, "blocked-attribute-call", f"call to {path} is not allowed")
+        if subscript_key:
+            self._add(
+                node,
+                "blocked-subscript-call",
+                f"subscript call to {subscript_key} is not allowed",
+            )
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in BLOCKED_CALL_NAMES:
                 self._add(node, "blocked-call", f"call to {node.func.attr} is not allowed")
@@ -563,6 +619,24 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._attr_path(node)
         if isinstance(node, ast.Name):
             return self._resolve_name(node.id)
+        return ""
+
+    def _blocked_subscript_call_key(self, node: ast.AST) -> str:
+        if not isinstance(node, ast.Subscript):
+            return ""
+        key = self._subscript_string_key(node.slice)
+        if not key:
+            return ""
+        normalized = key.lower()
+        if normalized in BLOCKED_SUBSCRIPT_CALL_KEYS or any(
+            normalized.startswith(prefix) for prefix in BLOCKED_SUBSCRIPT_CALL_KEY_PREFIXES
+        ):
+            return key
+        return ""
+
+    def _subscript_string_key(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
         return ""
 
 

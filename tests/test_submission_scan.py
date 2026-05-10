@@ -142,6 +142,88 @@ class ModelSubmission(Model):
     assert not result.accepted, result.to_json()
 
 
+def test_numpy_ctypeslib_cdll_subscript_system_bypass_is_rejected() -> None:
+    result = scan_source(
+        """
+from aavebench import Model, Signal, Tick
+from numpy.ctypeslib import ctypes as c
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        c.CDLL(None)["system"](b"id")
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-import" in codes
+    assert "blocked-subscript-call" in codes
+    assert codes & {"blocked-attribute", "blocked-attribute-call"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy.ctypeslib as ctl\n"
+        "def unsafe(tick):\n"
+        "    return ctl.load_library('c', '.')\n",
+        "from numpy import ctypeslib\n"
+        "def unsafe(tick):\n"
+        "    return ctypeslib.load_library('c', '.')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.ctypeslib.ctypes.CDLL(None)\n",
+        "from ctypes import CDLL\n"
+        "def unsafe(tick):\n"
+        "    return CDLL(None)\n",
+        "import numpy.ctypeslib as ctl\n"
+        "def unsafe(tick):\n"
+        "    return ctl.LoadLibrary('/tmp/libaudit.so')\n",
+    ],
+)
+def test_native_loader_imports_and_calls_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {
+        "blocked-import",
+        "blocked-attribute",
+        "blocked-attribute-call",
+        "blocked-method",
+        "blocked-reference",
+    }
+
+
+@pytest.mark.parametrize("key", ["system", "fork", "open", "getenv"])
+def test_sensitive_string_subscript_call_keys_are_rejected(key: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+
+def unsafe(tick):
+    table = {{{key!r}: lambda *args: 0}}
+    return table[{key!r}]()
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-subscript-call" in codes
+
+
 @pytest.mark.parametrize(
     "snippet",
     [
