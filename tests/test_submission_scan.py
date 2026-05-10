@@ -878,6 +878,32 @@ class ModelSubmission(Model):
     [
         "class Probe:\n"
         "    pass\n"
+        "def unsafe(tick, fn={'mro': Probe.mro}['mro']):\n"
+        "    return fn()\n",
+        "unsafe = lambda tick, fn={'score': (lambda value: value)}['score']: fn(1)\n",
+    ],
+)
+def test_dynamic_callable_argument_defaults_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "class Probe:\n"
+        "    pass\n"
         "def unsafe(tick):\n"
         "    dispatch = {'mro': Probe.mro}\n"
         "    fn = dispatch['mro']\n"
@@ -974,6 +1000,35 @@ from aavebench import Model, Signal, Tick
 class ModelSubmission(Model):
     def on_tick(self, tick: Tick):
         {snippet.replace(chr(10), chr(10) + "        ")}
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "self.fn()",
+        "type(self).fn()",
+    ],
+)
+def test_dynamic_callable_class_attributes_are_rejected(call: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+
+class Probe:
+    pass
+
+class ModelSubmission(Model):
+    dispatch = {{'mro': Probe.mro}}
+    fn = dispatch['mro']
+
+    def on_tick(self, tick: Tick):
+        {call}
         return Signal(target_size=0)
 """
     )

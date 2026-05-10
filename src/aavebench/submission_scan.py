@@ -494,6 +494,8 @@ class SubmissionScanner(ast.NodeVisitor):
         self.container_aliases: dict[str, ContainerAliases] = {}
         self.tainted_callable_aliases: set[str] = set()
         self.tainted_callable_attributes: set[str] = set()
+        self.class_name_stack: list[str] = []
+        self.function_depth = 0
         self.model_submission_classes = 0
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -528,7 +530,48 @@ class SubmissionScanner(ast.NodeVisitor):
         for decorator in node.decorator_list:
             if isinstance(decorator, ast.Call):
                 self._add(decorator, "decorator-call", "callable class decorators are not allowed")
-        self.generic_visit(node)
+            self.visit(decorator)
+        for base in node.bases:
+            self.visit(base)
+        for keyword in node.keywords:
+            self.visit(keyword)
+        self.class_name_stack.append(node.name)
+        try:
+            for statement in node.body:
+                self.visit(statement)
+        finally:
+            self.class_name_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function_definition(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function_definition(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._check_argument_defaults(node.args)
+        self.visit(node.args)
+        self.function_depth += 1
+        try:
+            self.visit(node.body)
+        finally:
+            self.function_depth -= 1
+
+    def _visit_function_definition(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._check_argument_defaults(node.args)
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        self.visit(node.args)
+        if node.returns is not None:
+            self.visit(node.returns)
+        for type_param in getattr(node, "type_params", ()):
+            self.visit(type_param)
+        self.function_depth += 1
+        try:
+            for statement in node.body:
+                self.visit(statement)
+        finally:
+            self.function_depth -= 1
 
     def visit_Call(self, node: ast.Call) -> None:
         path = self._call_path(node.func)
@@ -704,6 +747,25 @@ class SubmissionScanner(ast.NodeVisitor):
                 self._check_assignment_target(item)
         elif isinstance(target, ast.Starred):
             self._check_assignment_target(target.value)
+
+    def _check_argument_defaults(self, arguments: ast.arguments) -> None:
+        positional_args = (*arguments.posonlyargs, *arguments.args)
+        defaulted_args = positional_args[len(positional_args) - len(arguments.defaults) :]
+        for arg, default in zip(defaulted_args, arguments.defaults, strict=True):
+            self._check_callable_default(arg.arg, default)
+        for arg, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
+            if default is not None:
+                self._check_callable_default(arg.arg, default)
+
+    def _check_callable_default(self, name: str, default: ast.AST) -> None:
+        tainted_source = self._callable_default_taint_source(default)
+        if not tainted_source:
+            return
+        self._add(
+            default,
+            "dynamic-call",
+            f"tainted callable default for {name} from {tainted_source} is not allowed",
+        )
 
     def _check_match_args_definition(self, target: ast.AST, value: ast.AST | None) -> None:
         if not self._target_defines_name(target, MATCH_ARGS_NAME):
@@ -1031,12 +1093,16 @@ class SubmissionScanner(ast.NodeVisitor):
         entries: tuple[ContainerAliasEntry, ...],
     ) -> str:
         for entry in entries:
-            if isinstance(entry, TaintedCallableEntry):
-                return entry.source
-            if isinstance(entry, dict):
-                nested_source = self._container_entries_taint_source(tuple(entry.values()))
-                if nested_source:
-                    return nested_source
+            nested_source = self._container_entry_taint_source(entry)
+            if nested_source:
+                return nested_source
+        return ""
+
+    def _container_entry_taint_source(self, entry: ContainerAliasEntry | None) -> str:
+        if isinstance(entry, TaintedCallableEntry):
+            return entry.source
+        if isinstance(entry, dict):
+            return self._container_entries_taint_source(tuple(entry.values()))
         return ""
 
     def _bind_assignment_alias(
@@ -1119,6 +1185,8 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(target, ast.Name):
             if source:
                 self.tainted_callable_aliases.add(target.id)
+                if self._in_class_body():
+                    self._bind_tainted_class_attribute(target.id)
             return
         if isinstance(target, ast.Attribute):
             attr_path = self._attribute_taint_path(target)
@@ -1131,6 +1199,15 @@ class SubmissionScanner(ast.NodeVisitor):
             return
         if isinstance(target, ast.Starred):
             self._bind_tainted_callable_alias(target.value, source)
+
+    def _in_class_body(self) -> bool:
+        return bool(self.class_name_stack) and self.function_depth == 0
+
+    def _bind_tainted_class_attribute(self, name: str) -> None:
+        class_name = self.class_name_stack[-1]
+        self.tainted_callable_attributes.add(f"{class_name}.{name}")
+        self.tainted_callable_attributes.add(f"self.{name}")
+        self.tainted_callable_attributes.add(f"type(self).{name}")
 
     def _visit_pattern(
         self,
@@ -1453,7 +1530,7 @@ class SubmissionScanner(ast.NodeVisitor):
             return None
         container = self._expression_container_aliases(node.value)
         if not container:
-            return None
+            container = self._container_alias_paths(node.value)
         return container.get(key)
 
     def _expression_container_aliases(self, node: ast.AST | None) -> ContainerAliases:
@@ -1528,6 +1605,13 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._known_call_return_alias_path(node)
         return ""
 
+    def _callable_default_taint_source(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Lambda):
+            return "lambda default"
+        if isinstance(node, ast.NamedExpr):
+            return self._callable_default_taint_source(node.value)
+        return self._tainted_callable_source(node)
+
     def _tainted_callable_source(self, node: ast.AST | None) -> str:
         if isinstance(node, ast.Name):
             if node.id in self.tainted_callable_aliases:
@@ -1560,9 +1644,21 @@ class SubmissionScanner(ast.NodeVisitor):
             cur = cur.value
         if isinstance(cur, ast.Name):
             parts.append(cur.id)
+        elif isinstance(cur, ast.Call) and self._is_type_self_call(cur):
+            parts.append("type(self)")
         else:
             return ""
         return ".".join(reversed(parts))
+
+    def _is_type_self_call(self, node: ast.Call) -> bool:
+        return (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "type"
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "self"
+        )
 
     def _blocked_dynamic_call_target(self, node: ast.AST) -> str:
         if isinstance(node, ast.Subscript):
