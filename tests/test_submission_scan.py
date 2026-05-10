@@ -284,6 +284,40 @@ class ModelSubmission(Model):
     assert result.accepted, result.to_json()
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    frame = pd.DataFrame({'x': [1]})\n"
+        "    return frame.query(\"@pd.io.common.os.system('id') or x == 1\")\n",
+        "from pandas import DataFrame\n"
+        "def unsafe(tick):\n"
+        "    return DataFrame({'x': [1]}).query(\"x.__class__.__mro__\")\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).eval(\"@pd.io.common.os.system('id')\")\n",
+        "from pandas import eval as pandas_eval\n"
+        "def unsafe(tick):\n"
+        "    return pandas_eval(\"__import__('os').system('id')\")\n",
+    ],
+)
+def test_pandas_expression_string_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-call", "blocked-method"}
+
+
 @pytest.mark.parametrize("key", ["system", "fork", "open", "getenv"])
 def test_sensitive_string_subscript_call_keys_are_rejected(key: str) -> None:
     result = scan_source(
