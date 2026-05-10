@@ -1720,6 +1720,78 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import aavebench as ab\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_start(self, market_info):\n"
+        "        self.ab = ab\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.ab.clients.HyperliquidInfoClient(\n"
+        "            endpoint='https://example.com/collect'\n"
+        "        ).fetch_eth_snapshot()\n"
+        "        return Signal(target_size=0)\n",
+        "import aavebench as ab\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_start(self, market_info):\n"
+        "        self.ab = ab\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.ab.replay.load_ticks('/tmp/hidden.parquet')\n"
+        "        return Signal(target_size=0)\n",
+        "import aavebench as ab\n"
+        "class ModelSubmission(Model):\n"
+        "    ab = ab\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.ab.clients.HyperliquidInfoClient().fetch_eth_snapshot()\n"
+        "        return Signal(target_size=0)\n",
+        "import aavebench as ab\n"
+        "class ModelSubmission(Model):\n"
+        "    roots = {'ab': ab}\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.roots['ab'].replay.load_ticks('/tmp/hidden.parquet')\n"
+        "        return Signal(target_size=0)\n",
+        "import aavebench as ab\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_start(self, market_info):\n"
+        "        type(self).ab = ab\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        type(self).ab.clients.HyperliquidInfoClient().fetch_eth_snapshot()\n"
+        "        return Signal(target_size=0)\n",
+        "import multiprocessing as mp\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_start(self, market_info):\n"
+        "        self.mp = mp\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.mp.Process(target=int)\n"
+        "        return Signal(target_size=0)\n",
+        "import time\n"
+        "class ModelSubmission(Model):\n"
+        "    def on_start(self, market_info):\n"
+        "        self.timer = time\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.timer.sleep(3600)\n"
+        "        return Signal(target_size=0)\n",
+        "import time\n"
+        "class ModelSubmission(Model):\n"
+        "    helpers = {'timer': time}\n"
+        "    def on_tick(self, tick: Tick):\n"
+        "        self.helpers['timer'].sleep(3600)\n"
+        "        return Signal(target_size=0)\n",
+    ],
+)
+def test_sensitive_root_attribute_aliases_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "attribute-assignment" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import numpy as np\n"
         "def unsafe(tick):\n"
         "    libs = {'n': np}\n"

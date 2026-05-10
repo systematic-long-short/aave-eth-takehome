@@ -1212,6 +1212,13 @@ class SubmissionScanner(ast.NodeVisitor):
         container_aliases: ContainerAliases | None = None,
     ) -> None:
         if isinstance(target, ast.Name):
+            if self._in_class_body():
+                self._check_sensitive_attribute_alias_assignment(
+                    target,
+                    alias_path,
+                    container_aliases,
+                    "class attribute",
+                )
             self.call_return_aliases.pop(target.id, None)
             if alias_path:
                 self.assigned_aliases[target.id] = alias_path
@@ -1219,6 +1226,13 @@ class SubmissionScanner(ast.NodeVisitor):
             else:
                 self.assigned_aliases.pop(target.id, None)
             self._set_container_aliases(target.id, container_aliases)
+        elif isinstance(target, ast.Attribute):
+            self._check_sensitive_attribute_alias_assignment(
+                target,
+                alias_path,
+                container_aliases,
+                "attribute",
+            )
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._clear_assignment_alias(item)
@@ -1413,6 +1427,60 @@ class SubmissionScanner(ast.NodeVisitor):
             return False
         root = path.split(".", 1)[0]
         return root in FIRST_PARTY_ALLOWED | THIRD_PARTY_ALLOWED or self._is_blocked_path(path)
+
+    def _check_sensitive_attribute_alias_assignment(
+        self,
+        target: ast.AST,
+        alias_path: str,
+        container_aliases: ContainerAliases | None,
+        target_kind: str,
+    ) -> None:
+        if alias_path and self._is_sensitive_attribute_alias_path(alias_path):
+            self._add(
+                target,
+                "attribute-assignment",
+                f"assignment of sensitive alias {alias_path} to {target_kind} is not allowed",
+            )
+        if container_aliases and self._container_aliases_have_sensitive_attribute_alias(
+            container_aliases
+        ):
+            self._add(
+                target,
+                "attribute-assignment",
+                f"assignment of sensitive alias container to {target_kind} is not allowed",
+            )
+
+    def _container_aliases_have_sensitive_attribute_alias(
+        self,
+        aliases: ContainerAliases,
+    ) -> bool:
+        for entry in aliases.values():
+            if isinstance(entry, str) and self._is_sensitive_attribute_alias_path(entry):
+                return True
+            if isinstance(entry, dict) and self._container_aliases_have_sensitive_attribute_alias(
+                entry
+            ):
+                return True
+        return False
+
+    def _is_sensitive_attribute_alias_path(self, path: str) -> bool:
+        if not path:
+            return False
+        if self._is_blocked_path(path):
+            return True
+
+        root = path.split(".", 1)[0]
+        if path in FIRST_PARTY_ALLOWED | THIRD_PARTY_ALLOWED | READER_MODULE_ROOTS:
+            return True
+        if path in BLOCKED_MODULES:
+            return True
+        return root in STDLIB_ALLOWED and self._stdlib_root_has_blocked_descendant(root)
+
+    def _stdlib_root_has_blocked_descendant(self, root: str) -> bool:
+        prefix = f"{root}."
+        return any(path.startswith(prefix) for path in BLOCKED_ATTR_PATHS) or any(
+            path.startswith(prefix) for path in BLOCKED_ATTR_PREFIXES
+        )
 
     def _pattern_bound_names(self, pattern: ast.AST) -> set[str]:
         names: set[str] = set()
