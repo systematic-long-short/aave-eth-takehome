@@ -77,6 +77,41 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n    return pd.io.common.os.system('id')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n    return pd.io.common.os.environ\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n    return pd.io.common.urlopen('https://example.com')\n",
+        "import pandas.io.common as common\n"
+        "def unsafe(tick):\n    return common.os.system('id')\n",
+        "from pandas.io import common\n"
+        "def unsafe(tick):\n    return common.os.environ\n",
+        "from pandas.io.common import urlopen\n"
+        "def unsafe(tick):\n    return urlopen('https://example.com')\n",
+        "from pandas.io.common import os as pandas_os\n"
+        "def unsafe(tick):\n    return pandas_os.environ\n",
+    ],
+)
+def test_pandas_common_bridge_paths_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-import"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "from aavebench.clients import HyperliquidInfoClient\n",
         "from aavebench.replay import load_ticks\n",
         "from aavebench.reporting import build_report\n",

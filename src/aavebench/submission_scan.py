@@ -135,6 +135,54 @@ BLOCKED_ATTR_PATHS = frozenset({
 })
 
 BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
+BLOCKED_PATH_PREFIXES = (
+    "pandas.io.common",
+)
+BLOCKED_PATH_SEGMENTS = frozenset({
+    "client",
+    "connection",
+    "environ",
+    "execv",
+    "execve",
+    "file",
+    "fileio",
+    "fork",
+    "getenv",
+    "http",
+    "httpx",
+    "ntpath",
+    "open",
+    "os",
+    "pathlib",
+    "popen",
+    "posixpath",
+    "putenv",
+    "read",
+    "readline",
+    "readlines",
+    "request",
+    "requests",
+    "socket",
+    "spawn",
+    "subprocess",
+    "system",
+    "urllib",
+    "urlopen",
+    "urlretrieve",
+    "write",
+    "writelines",
+})
+BLOCKED_CASE_SENSITIVE_PATH_SEGMENTS = frozenset({
+    "HTTPConnection",
+    "HTTPSConnection",
+    "Path",
+    "PosixPath",
+    "WindowsPath",
+})
+BLOCKED_PATH_SEGMENT_PREFIXES = (
+    "read_",
+    "write_",
+)
 READER_MODULE_ROOTS = frozenset({"numpy", "pandas", "polars"})
 BLOCKED_READER_NAMES = frozenset({
     "fromfile",
@@ -304,6 +352,8 @@ class SubmissionScanner(ast.NodeVisitor):
         root = module.split(".")[0]
         if root in BLOCKED_MODULES:
             self._add(node, "blocked-import", f"import of {root} is not allowed")
+        elif self._is_blocked_path(module):
+            self._add(node, "blocked-import", f"import of {module} is not allowed")
         elif root == "aavebench" and module != "aavebench":
             self._add(
                 node,
@@ -325,10 +375,30 @@ class SubmissionScanner(ast.NodeVisitor):
         parts = path.split(".")
         if path in BLOCKED_ATTR_PATHS or any(path.startswith(prefix) for prefix in BLOCKED_ATTR_PREFIXES):
             return True
+        if self._has_blocked_prefix(parts) or self._has_blocked_segment(parts):
+            return True
         if parts[0] in READER_MODULE_ROOTS and any(part in BLOCKED_READER_NAMES for part in parts[1:]):
             return True
         if parts[0] == "aavebench" and len(parts) > 1 and parts[1] not in PUBLIC_AAVEBENCH_SYMBOLS:
             return True
+        return False
+
+    def _has_blocked_prefix(self, parts: list[str]) -> bool:
+        for prefix in BLOCKED_PATH_PREFIXES:
+            prefix_parts = prefix.split(".")
+            if len(parts) >= len(prefix_parts) and parts[: len(prefix_parts)] == prefix_parts:
+                return True
+        return False
+
+    def _has_blocked_segment(self, parts: list[str]) -> bool:
+        if any(part in BLOCKED_CASE_SENSITIVE_PATH_SEGMENTS for part in parts):
+            return True
+        for part in parts:
+            normalized = part.lower()
+            if normalized in BLOCKED_PATH_SEGMENTS:
+                return True
+            if any(normalized.startswith(prefix) for prefix in BLOCKED_PATH_SEGMENT_PREFIXES):
+                return True
         return False
 
     def _add(self, node: ast.AST, code: str, message: str) -> None:
