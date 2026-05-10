@@ -6,8 +6,6 @@ import ast
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable
-
 
 FIRST_PARTY_ALLOWED = frozenset({
     "aavebench",
@@ -414,6 +412,7 @@ class SubmissionScanner(ast.NodeVisitor):
         self.findings: list[ScanFinding] = []
         self.import_aliases: dict[str, str] = {}
         self.assigned_aliases: dict[str, str] = {}
+        self.container_aliases: dict[str, dict[int | str, str]] = {}
         self.model_submission_classes = 0
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -497,20 +496,18 @@ class SubmissionScanner(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self._check_assignment_target(target)
-        alias_path = self._assignment_alias_path(node.value)
         for target in node.targets:
-            self._bind_assignment_alias(target, alias_path)
+            self._bind_assignment_value(target, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._check_assignment_target(node.target)
-        alias_path = self._assignment_alias_path(node.value)
-        self._bind_assignment_alias(node.target, alias_path)
+        self._bind_assignment_value(node.target, node.value)
         self.generic_visit(node)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         self._check_assignment_target(node.target)
-        self._bind_assignment_alias(node.target, "")
+        self._clear_assignment_alias(node.target)
         self.generic_visit(node)
 
     def _check_assignment_target(self, target: ast.AST) -> None:
@@ -608,22 +605,74 @@ class SubmissionScanner(ast.NodeVisitor):
             )
         )
 
-    def _bind_assignment_alias(self, target: ast.AST, alias_path: str) -> None:
+    def _bind_assignment_value(self, target: ast.AST, value: ast.AST | None) -> None:
+        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+            if len(target.elts) != len(value.elts):
+                self._clear_assignment_alias(target)
+                return
+            for target_item, value_item in zip(target.elts, value.elts, strict=True):
+                self._bind_assignment_value(target_item, value_item)
+            return
+
+        alias_path = self._assignment_alias_path(value)
+        container_aliases = self._container_alias_paths(value)
+        self._bind_assignment_alias(target, alias_path, container_aliases)
+
+    def _bind_assignment_alias(
+        self,
+        target: ast.AST,
+        alias_path: str,
+        container_aliases: dict[int | str, str] | None = None,
+    ) -> None:
         if isinstance(target, ast.Name):
             if alias_path:
                 self.assigned_aliases[target.id] = alias_path
             else:
                 self.assigned_aliases.pop(target.id, None)
+            if container_aliases:
+                self.container_aliases[target.id] = container_aliases
+            else:
+                self.container_aliases.pop(target.id, None)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
-                self._bind_assignment_alias(item, "")
+                self._clear_assignment_alias(item)
+
+    def _clear_assignment_alias(self, target: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self.assigned_aliases.pop(target.id, None)
+            self.container_aliases.pop(target.id, None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self._clear_assignment_alias(item)
 
     def _assignment_alias_path(self, value: ast.AST | None) -> str:
         if isinstance(value, ast.Name):
             return self._known_alias_path(value.id)
         if isinstance(value, ast.Attribute):
             return self._known_attr_alias_path(value)
+        if isinstance(value, ast.Subscript):
+            return self._known_subscript_alias_path(value)
         return ""
+
+    def _container_alias_paths(self, value: ast.AST | None) -> dict[int | str, str]:
+        if isinstance(value, (ast.Tuple, ast.List)):
+            paths: dict[int | str, str] = {}
+            for index, item in enumerate(value.elts):
+                alias_path = self._assignment_alias_path(item)
+                if alias_path:
+                    paths[index] = alias_path
+            return paths
+        if isinstance(value, ast.Dict):
+            paths = {}
+            for key_node, item in zip(value.keys, value.values, strict=True):
+                key = self._literal_subscript_key(key_node)
+                if key is None:
+                    continue
+                alias_path = self._assignment_alias_path(item)
+                if alias_path:
+                    paths[key] = alias_path
+            return paths
+        return {}
 
     def _known_attr_alias_path(self, node: ast.Attribute) -> str:
         parts: list[str] = []
@@ -639,6 +688,14 @@ class SubmissionScanner(ast.NodeVisitor):
         parts.append(root)
         return ".".join(reversed(parts))
 
+    def _known_subscript_alias_path(self, node: ast.Subscript) -> str:
+        if not isinstance(node.value, ast.Name):
+            return ""
+        key = self._literal_subscript_key(node.slice)
+        if key is None:
+            return ""
+        return self.container_aliases.get(node.value.id, {}).get(key, "")
+
     def _known_alias_path(self, name: str) -> str:
         return self.assigned_aliases.get(name, self.import_aliases.get(name, ""))
 
@@ -653,6 +710,10 @@ class SubmissionScanner(ast.NodeVisitor):
             cur = cur.value
         if isinstance(cur, ast.Name):
             parts.append(self._resolve_name(cur.id))
+        elif isinstance(cur, ast.Subscript):
+            root = self._known_subscript_alias_path(cur)
+            if root:
+                parts.append(root)
         return ".".join(reversed(parts))
 
     def _call_path(self, node: ast.AST) -> str:
@@ -679,6 +740,11 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
         return ""
+
+    def _literal_subscript_key(self, node: ast.AST | None) -> int | str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, str)):
+            return node.value
+        return None
 
 
 def scan_source(source: str, *, path: str = "<source>", enforce_model_class: bool = True) -> ScanResult:

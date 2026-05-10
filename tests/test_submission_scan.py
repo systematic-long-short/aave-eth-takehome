@@ -537,6 +537,43 @@ class ModelSubmission(Model):
     [
         "import numpy as np\n"
         "def unsafe(tick):\n"
+        "    n, = (np,)\n"
+        "    return n.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = [np]\n"
+        "    return libs[0].f2py.crackfortran.openhook('/etc/passwd', 'r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    libs = [np]\n"
+        "    return libs[0].testing.temppath(dir='/tmp')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    libs = [pd]\n"
+        "    return libs[0].compat.get_lzma_file()('/tmp/audit.xz', 'wb')\n",
+    ],
+)
+def test_hidden_root_helper_subtrees_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
         "    return np.array([1]).tofile('/tmp/leak.bin')\n",
         "import numpy as np\n"
         "def unsafe(tick):\n"
