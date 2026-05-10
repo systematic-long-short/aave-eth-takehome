@@ -302,6 +302,22 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "from pandas.io.html import _read\n"
+        "_read('/etc/passwd', None, None)\n",
+        "from pandas.io.formats.format import save_to_buffer\n"
+        "save_to_buffer('tamper', '/tmp/aavebench_audit_probe.txt')\n",
+    ],
+)
+def test_pandas_internal_io_helpers_are_rejected(snippet: str) -> None:
+    result = scan_source(snippet, enforce_model_class=False)
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-import", "blocked-reference", "blocked-attribute-call"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "from aavebench.clients import HyperliquidInfoClient\n",
         "from aavebench.replay import load_ticks\n",
         "from aavebench.reporting import build_report\n",

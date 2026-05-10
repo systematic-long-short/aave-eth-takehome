@@ -139,7 +139,8 @@ BLOCKED_ATTR_PATHS = frozenset({
 
 BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
 BLOCKED_PATH_PREFIXES = (
-    "pandas.io.common",
+    "pandas.io",
+    "pandas.core",
 )
 BLOCKED_LOADER_METHODS = frozenset({
     "exec_module",
@@ -199,6 +200,7 @@ BLOCKED_CASE_SENSITIVE_PATH_SEGMENTS = frozenset({
 })
 BLOCKED_PATH_SEGMENT_PREFIXES = (
     "read_",
+    "save_",
     "write_",
 )
 READER_MODULE_ROOTS = frozenset({"numpy", "pandas", "polars"})
@@ -232,6 +234,7 @@ BLOCKED_READER_NAMES = frozenset({
     "read_table",
     "read_xml",
     "save",
+    "save_to_buffer",
     "savetxt",
     "savez",
     "savez_compressed",
@@ -419,6 +422,8 @@ class SubmissionScanner(ast.NodeVisitor):
         if path.startswith("aavebench."):
             parts = path.split(".")
             return len(parts) != 2 or parts[1] not in PUBLIC_AAVEBENCH_SYMBOLS
+        if self._has_private_import_segment(path.split(".")):
+            return True
         return self._is_blocked_path(path)
 
     def _is_blocked_path(self, path: str) -> bool:
@@ -464,6 +469,9 @@ class SubmissionScanner(ast.NodeVisitor):
             if any(normalized.startswith(prefix) for prefix in BLOCKED_PATH_SEGMENT_PREFIXES):
                 return True
         return False
+
+    def _has_private_import_segment(self, parts: list[str]) -> bool:
+        return any(part.startswith("_") for part in parts[1:])
 
     def _add(self, node: ast.AST, code: str, message: str) -> None:
         self.findings.append(
