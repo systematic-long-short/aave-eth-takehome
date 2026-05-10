@@ -89,9 +89,9 @@ pnl_total * max(sharpe, 0) * (1 - max_drawdown)
 
 ## Scanner Rules
 
-The scanner rejects unsafe imports/calls, filesystem and environment access, subprocesses, dynamic imports, introspection/reflection, dunder access, monkey patching, frozen dataclass mutation, and data readers such as `pandas.read_*`, `numpy.fromfile`, and `polars.scan_*`.
+The scanner rejects unsafe imports/calls, filesystem and environment access, subprocesses, dynamic imports, introspection/reflection, dunder access, monkey patching, frozen dataclass mutation, and data readers such as `pandas.read_*` and `numpy.fromfile`.
 
-Safe numerical in-memory imports such as `math`, `statistics`, `numpy`, `pandas`, `polars`, `scipy`, `sklearn`, and `torch` are allowed, but file/network/process access is not.
+Candidate third-party imports are limited to `numpy` and `pandas`; `aavebench` imports must use the public API exported from `aavebench`.
 
 ```bash
 python scripts/scan_submission.py examples/model_submission.py

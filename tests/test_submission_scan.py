@@ -109,6 +109,41 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import torch\n"
+        "def unsafe(tick):\n    return torch.load('/tmp/model.pt')\n",
+        "import torch\n"
+        "def unsafe(tick):\n    return torch.save({'x': 1}, '/tmp/model.pt')\n",
+        "import scipy.io\n"
+        "def unsafe(tick):\n    return scipy.io.loadmat('/tmp/private.mat')\n",
+        "from scipy.io import savemat\n"
+        "def unsafe(tick):\n    return savemat('/tmp/private.mat', {'x': [1]})\n",
+        "from sklearn.datasets import fetch_openml\n"
+        "def unsafe(tick):\n    return fetch_openml(name='iris')\n",
+        "from sklearn.datasets import load_files\n"
+        "def unsafe(tick):\n    return load_files('/tmp/private_dataset')\n",
+        "import torch.multiprocessing as mp\n"
+        "def unsafe(tick):\n    return mp.Process(target=int)\n",
+    ],
+)
+def test_removed_third_party_packages_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"unknown-import", "blocked-import"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "def unsafe(tick):\n"
         "    return list(map(eval, [\"__import__('os').system('id')\"]))\n",
         "def unsafe(tick):\n"

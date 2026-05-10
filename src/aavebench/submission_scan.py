@@ -9,18 +9,13 @@ from pathlib import Path
 from typing import Iterable
 
 
-THIRD_PARTY_ALLOWED = frozenset({
+FIRST_PARTY_ALLOWED = frozenset({
     "aavebench",
+})
+
+THIRD_PARTY_ALLOWED = frozenset({
     "numpy",
     "pandas",
-    "polars",
-    "scipy",
-    "statsmodels",
-    "sklearn",
-    "lightgbm",
-    "xgboost",
-    "torch",
-    "ta",
 })
 
 PUBLIC_AAVEBENCH_SYMBOLS = frozenset({
@@ -60,7 +55,7 @@ STDLIB_ALLOWED = frozenset({
     "typing",
 })
 
-ALLOWED_MODULES = STDLIB_ALLOWED | THIRD_PARTY_ALLOWED
+ALLOWED_MODULES = STDLIB_ALLOWED | FIRST_PARTY_ALLOWED | THIRD_PARTY_ALLOWED
 BLOCKED_MODULES = frozenset({
     "builtins",
     "ctypes",
