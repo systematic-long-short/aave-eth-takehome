@@ -157,7 +157,22 @@ HIGHER_ORDER_CALLBACK_POSITIONS = {
     "functools.reduce": (0,),
 }
 HIGHER_ORDER_KEYWORD_CALLBACKS = {
+    "bisect.bisect": frozenset({"key"}),
+    "bisect.bisect_left": frozenset({"key"}),
+    "bisect.bisect_right": frozenset({"key"}),
+    "bisect.insort": frozenset({"key"}),
+    "bisect.insort_left": frozenset({"key"}),
+    "bisect.insort_right": frozenset({"key"}),
+    "heapq.merge": frozenset({"key"}),
+    "heapq.nlargest": frozenset({"key"}),
+    "heapq.nsmallest": frozenset({"key"}),
+    "itertools.groupby": frozenset({"key"}),
+    "max": frozenset({"key"}),
+    "min": frozenset({"key"}),
     "sorted": frozenset({"key"}),
+}
+HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS = {
+    "sort": frozenset({"key"}),
 }
 BLOCKED_PATH_PREFIXES = (
     "numpy.f2py",
@@ -1762,6 +1777,17 @@ class SubmissionScanner(ast.NodeVisitor):
                 target = self._tainted_callable_source(keyword.value)
                 if target:
                     return f"{path}({keyword.arg}={target})"
+        if isinstance(node.func, ast.Attribute):
+            method_keyword_names = HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS.get(
+                node.func.attr,
+                frozenset(),
+            )
+            for keyword in node.keywords:
+                if keyword.arg in method_keyword_names:
+                    target = self._tainted_callable_source(keyword.value)
+                    if target:
+                        method_path = path or node.func.attr
+                        return f"{method_path}({keyword.arg}={target})"
         return ""
 
     def _is_statically_safe_callable_path(self, path: str) -> bool:

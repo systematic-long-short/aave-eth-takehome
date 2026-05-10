@@ -1057,6 +1057,20 @@ class ModelSubmission(Model):
         "    dispatch = {'score': lambda value: value}\n"
         "    fn = dispatch['score']\n"
         "    return sorted([1], key=fn)\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    values = [1]\n"
+        "    values.sort(key=fn)\n"
+        "    return values[0]\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return min([1], key=fn)\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return max([1], key=fn)\n",
     ],
 )
 def test_dynamic_callable_alias_higher_order_callbacks_are_rejected(snippet: str) -> None:
@@ -1120,6 +1134,17 @@ class ModelSubmission(Model):
         "def unsafe(tick):\n"
         "    dispatch = {'score': lambda value: value}\n"
         "    return sorted([0.25], key=dispatch.get('score'))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    values = [0.25]\n"
+        "    values.sort(key=dispatch['score'])\n"
+        "    return values[0]\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return min([0.25], key=dispatch.get('score'))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return max([0.25], key=next(iter(dispatch.values())))\n",
     ],
 )
 def test_direct_dynamic_callable_higher_order_callbacks_are_rejected(snippet: str) -> None:
