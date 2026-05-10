@@ -705,6 +705,57 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    p = pandas_root()\n"
+        "    return p.compat.get_bz2_file()('/tmp/audit.bz2', 'wb')\n",
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    common = pandas_root().io.common\n"
+        "    return common.file_exists('/etc/passwd')\n",
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    p = pandas_root()\n"
+        "    return p.io.common.check_parent_directory('/tmp/audit/out.csv')\n",
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    p = pandas_root()\n"
+        "    return p.io.common.is_url('https://example.com/audit.csv')\n",
+        "import pandas as pd\n"
+        "def pandas_root():\n"
+        "    return pd\n"
+        "def unsafe(tick):\n"
+        "    compat = pandas_root().compat\n"
+        "    return compat.get_bz2_file()('/tmp/audit.bz2', 'wb')\n",
+    ],
+)
+def test_function_return_hidden_pandas_file_helpers_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import numpy as np\n"
         "def unsafe(tick):\n"
         "    return np.array([1]).tofile('/tmp/leak.bin')\n",
