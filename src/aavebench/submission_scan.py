@@ -121,9 +121,12 @@ BLOCKED_ATTR_PATHS = frozenset({
     "pandas.read_parquet",
     "pandas.read_pickle",
     "pandas.read_sql",
+    "pandas.ExcelFile",
+    "numpy.lib.format.open_memmap",
     "numpy.load",
     "numpy.fromfile",
     "numpy.memmap",
+    "numpy.save",
     "polars.read_csv",
     "polars.read_json",
     "polars.read_parquet",
@@ -173,6 +176,8 @@ BLOCKED_PATH_SEGMENTS = frozenset({
     "writelines",
 })
 BLOCKED_CASE_SENSITIVE_PATH_SEGMENTS = frozenset({
+    "ExcelFile",
+    "HDFStore",
     "HTTPConnection",
     "HTTPSConnection",
     "Path",
@@ -188,6 +193,7 @@ BLOCKED_READER_NAMES = frozenset({
     "fromfile",
     "fromregex",
     "genfromtxt",
+    "open_memmap",
     "load",
     "loadtxt",
     "memmap",
@@ -212,6 +218,10 @@ BLOCKED_READER_NAMES = frozenset({
     "read_stata",
     "read_table",
     "read_xml",
+    "save",
+    "savetxt",
+    "savez",
+    "savez_compressed",
     "scan_csv",
     "scan_delta",
     "scan_ipc",
@@ -234,8 +244,15 @@ BLOCKED_ATTR_NAMES = frozenset({
     "resolve",
     "rmdir",
     "to_csv",
+    "to_excel",
+    "to_feather",
+    "to_hdf",
     "to_json",
+    "to_orc",
     "to_parquet",
+    "to_pickle",
+    "to_sql",
+    "to_stata",
     "touch",
     "unlink",
     "write_bytes",
@@ -317,6 +334,15 @@ class SubmissionScanner(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_ATTR_NAMES:
             self._add(node, "blocked-method", f"method {node.func.attr} is not allowed")
         self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if not isinstance(node.ctx, ast.Load):
+            return
+        resolved = self.import_aliases.get(node.id, node.id)
+        if node.id in BLOCKED_CALL_NAMES:
+            self._add(node, "blocked-reference", f"reference to {node.id} is not allowed")
+        elif self._is_blocked_path(resolved):
+            self._add(node, "blocked-reference", f"reference to {resolved} is not allowed")
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr.startswith("__") and node.attr.endswith("__"):

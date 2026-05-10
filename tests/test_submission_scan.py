@@ -77,6 +77,76 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "def unsafe(tick):\n"
+        "    return list(map(eval, [\"__import__('os').system('id')\"]))\n",
+        "def unsafe(tick):\n"
+        "    return list(map(exec, ['x = 1']))\n",
+        "def unsafe(tick):\n"
+        "    runner = eval\n"
+        "    return list(map(runner, ['1 + 1']))\n",
+        "def unsafe(tick):\n"
+        "    runner = exec\n"
+        "    return list(map(runner, ['x = 1']))\n",
+        "def unsafe(tick):\n"
+        "    reader = open\n"
+        "    return reader('/tmp/private.txt')\n",
+        "def unsafe(tick):\n"
+        "    importer = __import__\n"
+        "    return importer('os')\n",
+    ],
+)
+def test_blocked_builtin_callable_references_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "blocked-reference" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.lib.format.open_memmap('/tmp/private.npy', mode='r')\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.save('/tmp/private.npy', [1, 2, 3])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.DataFrame({'x': [1]}).to_pickle('/tmp/private.pkl')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.ExcelFile('/tmp/private.xlsx')\n",
+    ],
+)
+def test_numerical_library_file_apis_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {"blocked-attribute", "blocked-attribute-call", "blocked-method"}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import pandas as pd\n"
         "def unsafe(tick):\n    return pd.io.common.os.system('id')\n",
         "import pandas as pd\n"
