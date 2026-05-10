@@ -141,6 +141,15 @@ BLOCKED_ATTR_PREFIXES = ("pandas.read_", "polars.read_", "polars.scan_")
 BLOCKED_PATH_PREFIXES = (
     "pandas.io.common",
 )
+BLOCKED_LOADER_METHODS = frozenset({
+    "exec_module",
+    "get_code",
+    "get_data",
+    "get_filename",
+    "get_source",
+    "load_module",
+    "set_data",
+})
 BLOCKED_PATH_SEGMENTS = frozenset({
     "__builtins__",
     "client",
@@ -155,6 +164,7 @@ BLOCKED_PATH_SEGMENTS = frozenset({
     "getenv",
     "http",
     "httpx",
+    "loader",
     "ntpath",
     "open",
     "os",
@@ -177,7 +187,7 @@ BLOCKED_PATH_SEGMENTS = frozenset({
     "urlretrieve",
     "write",
     "writelines",
-})
+}) | BLOCKED_LOADER_METHODS
 BLOCKED_CASE_SENSITIVE_PATH_SEGMENTS = frozenset({
     "ExcelFile",
     "HDFStore",
@@ -262,7 +272,7 @@ BLOCKED_ATTR_NAMES = frozenset({
     "unlink",
     "write_bytes",
     "write_text",
-})
+}) | BLOCKED_LOADER_METHODS
 BLOCKED_ATTR_NAME_PREFIXES = (
     "to_",
 )
@@ -351,13 +361,15 @@ class SubmissionScanner(ast.NodeVisitor):
         if not isinstance(node.ctx, ast.Load):
             return
         resolved = self.import_aliases.get(node.id, node.id)
+        if self._is_dunder_name(node.id):
+            self._add(node, "dunder-reference", f"dunder name {node.id} is not allowed")
         if node.id in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-reference", f"reference to {node.id} is not allowed")
         elif self._is_blocked_path(resolved):
             self._add(node, "blocked-reference", f"reference to {resolved} is not allowed")
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr.startswith("__") and node.attr.endswith("__"):
+        if self._is_dunder_name(node.attr):
             self._add(node, "dunder-access", f"dunder attribute {node.attr} is not allowed")
         path = self._attr_path(node)
         if self._is_blocked_path(path):
@@ -431,6 +443,9 @@ class SubmissionScanner(ast.NodeVisitor):
         return name in BLOCKED_ATTR_NAMES or any(
             name.startswith(prefix) for prefix in BLOCKED_ATTR_NAME_PREFIXES
         )
+
+    def _is_dunder_name(self, name: str) -> bool:
+        return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
     def _has_blocked_prefix(self, parts: list[str]) -> bool:
         for prefix in BLOCKED_PATH_PREFIXES:
