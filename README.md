@@ -122,6 +122,7 @@ docker run --rm \
 ```bash
 python scripts/run_official_evaluation.py \
   --submission model_submission.py \
+  --data runs/collected/ticks.parquet \
   --duration 3600 \
   --output runs/official
 python scripts/validate_live_run.py \
@@ -133,6 +134,12 @@ python scripts/validate_live_run.py \
   --expect-hyperliquid-coin ETH
 python scripts/reconcile_report.py --report runs/official/report.json --ticks runs/official/ticks.parquet
 ```
+
+Official candidate evaluation requires `--data` by default so trusted live
+collection and untrusted candidate replay can run as separate steps. A live
+candidate run through this wrapper is rejected unless the operator passes
+`--assert-live-network-isolated` to record that external network-egress controls
+are already enforced.
 
 AI-native work is welcome. Use models, notebooks, or local tooling to design your strategy, then submit only `model_submission.py`.
 

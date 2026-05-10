@@ -33,6 +33,7 @@ Use the deterministic fixture for smoke tests, but use the one-hour live gate fo
 ```bash
 python scripts/run_official_evaluation.py \
   --submission model_submission.py \
+  --data runs/collected/ticks.parquet \
   --duration 3600 \
   --output runs/candidate_official
 python scripts/validate_live_run.py \
@@ -47,7 +48,11 @@ python scripts/reconcile_report.py \
   --ticks runs/candidate_official/ticks.parquet
 ```
 
-The official wrapper enforces the scanner and requires the filename `model_submission.py`.
+The official wrapper enforces the scanner, requires the filename
+`model_submission.py`, and requires `--data` for candidate evaluation by
+default. Live candidate execution through this wrapper is rejected unless
+`--assert-live-network-isolated` is set by a runner that has already enforced
+candidate network-egress isolation.
 
 ## Isolation Policy
 

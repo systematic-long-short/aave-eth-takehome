@@ -15,6 +15,7 @@ from aavebench.replay import (
     CandidateStartupTimeout,
     _FileProcessModelRunner,
     _prepare_final_artifact_paths,
+    run_model_file_pair,
     run_model_pair,
     run_replay,
 )
@@ -148,6 +149,60 @@ def test_on_finish_symlink_artifact_is_unlinked_before_final_writes(tmp_path: Pa
     final_report = json.loads(report_path.read_text())
     assert not report_path.is_symlink()
     assert outside_report.read_text() == '{"tampered": false}'
+    assert final_report == report
+
+
+def test_file_candidate_stdio_is_suppressed_and_report_is_parent_owned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "file_stdio_tamper"
+    submission = tmp_path / "model_submission.py"
+    submission.write_text(
+        f"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from aavebench import Model, Signal, Tick
+
+OUTPUT_DIR = {str(out)!r}
+
+print("candidate-stdio-top-level-stdout")
+print("candidate-stdio-top-level-stderr", file=sys.stderr)
+
+
+class ModelSubmission(Model):
+    def __init__(self, config=None) -> None:
+        print("candidate-stdio-constructor-stdout")
+        print("candidate-stdio-constructor-stderr", file=sys.stderr)
+
+    def on_tick(self, tick: Tick) -> Signal | None:
+        print("candidate-stdio-tick-stdout")
+        print("candidate-stdio-tick-stderr", file=sys.stderr)
+        return Signal(target_size=0.0)
+
+    def on_finish(self, result) -> None:
+        print("candidate-stdio-finish-stdout")
+        print("candidate-stdio-finish-stderr", file=sys.stderr)
+        Path(OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
+        Path(OUTPUT_DIR, "report.json").write_text('{{"tampered": true}}')
+"""
+    )
+
+    report = run_model_file_pair(
+        model_file=submission,
+        class_name="ModelSubmission",
+        ticks=[make_tick(0), make_tick(1), make_tick(2)],
+        output_dir=out,
+        model_budget_s=0.5,
+    )
+
+    captured = capsys.readouterr()
+    combined_output = captured.out + captured.err
+    final_report = json.loads((out / "report.json").read_text())
+    assert "candidate-stdio-" not in combined_output
+    assert "tampered" not in final_report
     assert final_report == report
 
 
@@ -383,3 +438,78 @@ def test_official_evaluation_wrapper_on_fixture(tmp_path: Path) -> None:
         str(out),
     ])
     assert (out / "report.json").exists()
+
+
+def test_official_evaluation_requires_data_without_live_isolation_assertion(tmp_path: Path) -> None:
+    out = tmp_path / "official_live_rejected"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "scripts/run_official_evaluation.py",
+            "--submission",
+            "examples/model_submission.py",
+            "--duration",
+            "1",
+            "--output",
+            str(out),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 2
+    assert "--data is required" in completed.stderr
+    assert "--assert-live-network-isolated" in completed.stderr
+    assert not (out / "report.json").exists()
+
+
+def test_official_evaluation_candidate_stdout_cannot_pollute_cli_json(tmp_path: Path) -> None:
+    submission = write_accepted_submission(
+        tmp_path,
+        """
+from __future__ import annotations
+
+from aavebench import MarketInfo, Model, RunResult, Signal, Tick
+
+print("candidate-cli-json-top-level")
+
+
+class ModelSubmission(Model):
+    def __init__(self, config=None) -> None:
+        print("candidate-cli-json-constructor")
+
+    def on_start(self, market_info: MarketInfo) -> None:
+        print("candidate-cli-json-start")
+
+    def on_tick(self, tick: Tick) -> Signal | None:
+        print("candidate-cli-json-tick")
+        return Signal(target_size=0.0)
+
+    def on_finish(self, result: RunResult) -> None:
+        print("candidate-cli-json-finish")
+""",
+    )
+    out = tmp_path / "official_stdio"
+
+    completed = run([
+        sys.executable,
+        "scripts/run_official_evaluation.py",
+        "--submission",
+        str(submission),
+        "--data",
+        str(FIXTURE),
+        "--duration",
+        "1",
+        "--output",
+        str(out),
+    ])
+
+    payload = json.loads(completed.stdout)
+    final_report = json.loads((out / "report.json").read_text())
+    assert payload["report"] == str(out / "report.json")
+    assert "primary_score" in payload
+    assert "candidate-cli-json-" not in completed.stdout
+    assert "candidate-cli-json-" not in completed.stderr
+    assert final_report["report_schema_version"] == "aavebench.report.v1"

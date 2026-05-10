@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import multiprocessing as mp
+import os
 import stat
 import sys
 import time
@@ -42,6 +43,20 @@ class CandidateResourceLimits:
 
 
 CANDIDATE_RESOURCE_LIMITS = CandidateResourceLimits()
+
+
+def _redirect_candidate_stdio() -> None:
+    """Detach untrusted candidate stdout/stderr from evaluator streams."""
+
+    try:
+        stdout_sink = open(os.devnull, "w", encoding="utf-8", buffering=1)
+        stderr_sink = open(os.devnull, "w", encoding="utf-8", buffering=1)
+        os.dup2(stdout_sink.fileno(), 1)
+        os.dup2(stderr_sink.fileno(), 2)
+        sys.stdout = stdout_sink
+        sys.stderr = stderr_sink
+    except OSError:
+        return
 
 
 def _resource_module() -> Any | None:
@@ -214,6 +229,7 @@ def _process_context() -> mp.context.BaseContext:
 
 
 def _model_worker_loop(model: Model, connection: Any) -> None:
+    _redirect_candidate_stdio()
     _apply_candidate_resource_limits()
     try:
         while True:
@@ -246,6 +262,7 @@ def _model_file_worker_loop(
     config: dict[str, Any] | None,
     connection: Any,
 ) -> None:
+    _redirect_candidate_stdio()
     _apply_candidate_resource_limits()
     try:
         try:

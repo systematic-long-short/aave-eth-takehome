@@ -1836,6 +1836,48 @@ class ModelSubmission(Model):
     [
         "import numpy as np\n"
         "def unsafe(tick):\n"
+        "    return np.show_config()\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.info(np.array([tick.sequence]))\n",
+        "from numpy import show_config\n"
+        "def unsafe(tick):\n"
+        "    return show_config()\n",
+        "from numpy import info as np_info\n"
+        "def unsafe(tick):\n"
+        "    return np_info(None)\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    helper = np.show_config\n"
+        "    return helper()\n",
+    ],
+)
+def test_numpy_introspection_helpers_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {
+        "blocked-import",
+        "blocked-attribute",
+        "blocked-attribute-call",
+        "blocked-reference",
+    }
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
         "    return np.recfromcsv('/tmp/private.csv')\n",
         "import numpy as np\n"
         "def unsafe(tick):\n"
