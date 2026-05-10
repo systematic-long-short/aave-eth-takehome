@@ -145,6 +145,14 @@ INDIRECT_CALL_DISPATCHERS = frozenset({
     "functools.partial",
     "operator.call",
 })
+HIGHER_ORDER_CALLBACK_POSITIONS = {
+    "map": (0,),
+    "filter": (0,),
+    "functools.reduce": (0,),
+}
+HIGHER_ORDER_KEYWORD_CALLBACKS = {
+    "sorted": frozenset({"key"}),
+}
 BLOCKED_PATH_PREFIXES = (
     "numpy.f2py",
     "numpy.lib",
@@ -478,6 +486,8 @@ class SubmissionScanner(ast.NodeVisitor):
         self.import_aliases: dict[str, str] = {}
         self.assigned_aliases: dict[str, str] = {}
         self.container_aliases: dict[str, ContainerAliases] = {}
+        self.tainted_callable_aliases: set[str] = set()
+        self.tainted_callable_attributes: set[str] = set()
         self.model_submission_classes = 0
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -520,6 +530,8 @@ class SubmissionScanner(ast.NodeVisitor):
         subscript_key = self._blocked_subscript_call_key(node.func)
         dynamic_target = self._blocked_dynamic_call_target(node.func)
         indirect_dynamic_target = self._blocked_indirect_call_dispatch(node)
+        tainted_callable_target = self._tainted_callable_target(node.func)
+        tainted_callback_target = self._blocked_higher_order_callback_dispatch(node)
         if raw_name in BLOCKED_CALL_NAMES:
             self._add(node, "blocked-call", f"call to {raw_name} is not allowed")
         if self._is_blocked_path(path):
@@ -541,6 +553,18 @@ class SubmissionScanner(ast.NodeVisitor):
                 node,
                 "dynamic-call",
                 f"dynamic callable target from {indirect_dynamic_target} is not allowed",
+            )
+        if tainted_callable_target:
+            self._add(
+                node,
+                "dynamic-call",
+                f"tainted callable alias {tainted_callable_target} is not allowed",
+            )
+        if tainted_callback_target:
+            self._add(
+                node,
+                "dynamic-call",
+                f"tainted callable callback {tainted_callback_target} is not allowed",
             )
         if isinstance(node.func, ast.Attribute):
             if node.func.attr in BLOCKED_CALL_NAMES:
@@ -786,7 +810,9 @@ class SubmissionScanner(ast.NodeVisitor):
 
         alias_path = self._assignment_alias_path(value)
         container_aliases = self._container_alias_paths(value)
+        tainted_callable_source = self._tainted_callable_source(value)
         self._bind_assignment_alias(target, alias_path, container_aliases)
+        self._bind_tainted_callable_alias(target, tainted_callable_source)
 
     def _bind_sequence_assignment_value(
         self,
@@ -872,6 +898,11 @@ class SubmissionScanner(ast.NodeVisitor):
     def _clear_assignment_alias(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
             self._clear_alias_name(target.id)
+        elif isinstance(target, ast.Attribute):
+            attr_path = self._attribute_taint_path(target)
+            if attr_path:
+                self.tainted_callable_attributes.discard(attr_path)
+            self._clear_assignment_alias(target.value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for item in target.elts:
                 self._clear_assignment_alias(item)
@@ -881,6 +912,29 @@ class SubmissionScanner(ast.NodeVisitor):
     def _clear_alias_name(self, name: str) -> None:
         self.assigned_aliases.pop(name, None)
         self.container_aliases.pop(name, None)
+        self.tainted_callable_aliases.discard(name)
+
+    def _bind_tainted_callable_alias(self, target: ast.AST, source: str) -> None:
+        if isinstance(target, ast.Name):
+            if source:
+                self.tainted_callable_aliases.add(target.id)
+            else:
+                self.tainted_callable_aliases.discard(target.id)
+            return
+        if isinstance(target, ast.Attribute):
+            attr_path = self._attribute_taint_path(target)
+            if attr_path:
+                if source:
+                    self.tainted_callable_attributes.add(attr_path)
+                else:
+                    self.tainted_callable_attributes.discard(attr_path)
+            return
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self._clear_assignment_alias(item)
+            return
+        if isinstance(target, ast.Starred):
+            self._bind_tainted_callable_alias(target.value, source)
 
     def _visit_pattern(self, pattern: ast.AST, subject_path: str = "") -> None:
         if isinstance(pattern, ast.MatchValue):
@@ -1137,6 +1191,42 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._known_call_return_alias_path(node)
         return ""
 
+    def _tainted_callable_source(self, node: ast.AST | None) -> str:
+        if isinstance(node, ast.Name):
+            if node.id in self.tainted_callable_aliases:
+                return node.id
+            return ""
+        if isinstance(node, ast.Attribute):
+            return self._tainted_callable_target(node)
+        if isinstance(node, ast.NamedExpr):
+            return self._tainted_callable_source(node.value)
+        if isinstance(node, (ast.Subscript, ast.Call)):
+            return self._blocked_dynamic_call_target(node)
+        return ""
+
+    def _tainted_callable_target(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Name) and node.id in self.tainted_callable_aliases:
+            return node.id
+        if isinstance(node, ast.Attribute):
+            attr_path = self._attribute_taint_path(node)
+            if attr_path in self.tainted_callable_attributes:
+                return attr_path
+        if isinstance(node, ast.NamedExpr):
+            return self._tainted_callable_source(node.value)
+        return ""
+
+    def _attribute_taint_path(self, node: ast.Attribute) -> str:
+        parts: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            parts.append(cur.id)
+        else:
+            return ""
+        return ".".join(reversed(parts))
+
     def _blocked_dynamic_call_target(self, node: ast.AST) -> str:
         if isinstance(node, ast.Subscript):
             path = self._known_subscript_alias_path(node)
@@ -1174,6 +1264,22 @@ class SubmissionScanner(ast.NodeVisitor):
         target = self._blocked_dynamic_call_target(node.args[0])
         if target:
             return f"{path}({target})"
+        return ""
+
+    def _blocked_higher_order_callback_dispatch(self, node: ast.Call) -> str:
+        path = self._call_path(node.func)
+        for index in HIGHER_ORDER_CALLBACK_POSITIONS.get(path, ()):
+            if len(node.args) <= index:
+                continue
+            target = self._tainted_callable_target(node.args[index])
+            if target:
+                return f"{path}({target})"
+        keyword_names = HIGHER_ORDER_KEYWORD_CALLBACKS.get(path, frozenset())
+        for keyword in node.keywords:
+            if keyword.arg in keyword_names:
+                target = self._tainted_callable_target(keyword.value)
+                if target:
+                    return f"{path}({keyword.arg}={target})"
         return ""
 
     def _is_statically_safe_callable_path(self, path: str) -> bool:

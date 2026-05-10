@@ -836,6 +836,114 @@ class ModelSubmission(Model):
 @pytest.mark.parametrize(
     "snippet",
     [
+        "class Probe:\n"
+        "    pass\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'mro': Probe.mro}\n"
+        "    fn = dispatch['mro']\n"
+        "    return fn()\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch.get('score')\n"
+        "    return fn(1)\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = next(iter(dispatch.values()))\n"
+        "    return fn(1)\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    alias = fn\n"
+        "    return alias(1)\n",
+    ],
+)
+def test_dynamic_callable_alias_assignments_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "dispatch = {'score': lambda value: value}\n"
+        "self.fn = dispatch['score']\n"
+        "self.fn(1)\n",
+        "class Holder:\n"
+        "    pass\n"
+        "holder = Holder()\n"
+        "dispatch = {'score': lambda value: value}\n"
+        "holder.fn = dispatch['score']\n"
+        "holder.fn(1)\n",
+    ],
+)
+def test_dynamic_callable_attribute_aliases_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        {snippet.replace(chr(10), chr(10) + "        ")}
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return list(map(fn, [1]))\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch.get('score')\n"
+        "    return list(filter(fn, [1]))\n",
+        "import functools\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda left, right: left + right}\n"
+        "    fn = dispatch['score']\n"
+        "    return functools.reduce(fn, [1, 2])\n",
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return sorted([1], key=fn)\n",
+    ],
+)
+def test_dynamic_callable_alias_higher_order_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
         "import operator\n"
         "def unsafe(tick):\n"
         "    dispatch = {'score': lambda value: value}\n"
@@ -876,6 +984,23 @@ class ModelSubmission(Model):
     def on_tick(self, tick: Tick):
         dispatch = {"score": np.clip}
         score = functools.partial(dispatch["score"], tick.weth_supply_apy, 0.0, 1.0)()
+        return Signal(target_size=float(score))
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+def test_statically_safe_callable_alias_dispatch_remains_allowed() -> None:
+    result = scan_source(
+        """
+import numpy as np
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        dispatch = {"score": np.clip}
+        fn = dispatch["score"]
+        score = fn(tick.weth_supply_apy, 0.0, 1.0)
         return Signal(target_size=float(score))
 """
     )
