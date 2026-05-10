@@ -510,6 +510,11 @@ class SubmissionScanner(ast.NodeVisitor):
         self._clear_assignment_alias(node.target)
         self.generic_visit(node)
 
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self._check_assignment_target(node.target)
+        self._bind_assignment_value(node.target, node.value)
+        self.generic_visit(node)
+
     def _check_assignment_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Attribute):
             if isinstance(target.value, ast.Name) and target.value.id == "self":
@@ -652,6 +657,8 @@ class SubmissionScanner(ast.NodeVisitor):
             return self._known_attr_alias_path(value)
         if isinstance(value, ast.Subscript):
             return self._known_subscript_alias_path(value)
+        if isinstance(value, ast.NamedExpr):
+            return self._assignment_alias_path(value.value)
         return ""
 
     def _container_alias_paths(self, value: ast.AST | None) -> dict[int | str, str]:
@@ -680,24 +687,33 @@ class SubmissionScanner(ast.NodeVisitor):
         while isinstance(cur, ast.Attribute):
             parts.append(cur.attr)
             cur = cur.value
-        if not isinstance(cur, ast.Name):
-            return ""
-        root = self._known_alias_path(cur.id)
+        root = self._known_expression_alias_path(cur)
         if not root:
             return ""
         parts.append(root)
         return ".".join(reversed(parts))
 
     def _known_subscript_alias_path(self, node: ast.Subscript) -> str:
-        if not isinstance(node.value, ast.Name):
-            return ""
         key = self._literal_subscript_key(node.slice)
         if key is None:
             return ""
-        return self.container_aliases.get(node.value.id, {}).get(key, "")
+        if isinstance(node.value, ast.Name):
+            return self.container_aliases.get(node.value.id, {}).get(key, "")
+        if isinstance(node.value, ast.NamedExpr):
+            return self._container_alias_paths(node.value.value).get(key, "")
+        return ""
 
     def _known_alias_path(self, name: str) -> str:
         return self.assigned_aliases.get(name, self.import_aliases.get(name, ""))
+
+    def _known_expression_alias_path(self, node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return self._known_alias_path(node.id)
+        if isinstance(node, ast.Subscript):
+            return self._known_subscript_alias_path(node)
+        if isinstance(node, ast.NamedExpr):
+            return self._assignment_alias_path(node.value)
+        return ""
 
     def _resolve_name(self, name: str) -> str:
         return self._known_alias_path(name) or name
@@ -712,6 +728,10 @@ class SubmissionScanner(ast.NodeVisitor):
             parts.append(self._resolve_name(cur.id))
         elif isinstance(cur, ast.Subscript):
             root = self._known_subscript_alias_path(cur)
+            if root:
+                parts.append(root)
+        elif isinstance(cur, ast.NamedExpr):
+            root = self._assignment_alias_path(cur.value)
             if root:
                 parts.append(root)
         return ".".join(reversed(parts))
