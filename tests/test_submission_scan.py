@@ -1813,6 +1813,12 @@ class ModelSubmission(Model):
         "import pandas as pd\n"
         "def unsafe(tick):\n"
         "    return pd.ExcelWriter('/tmp/out.xlsx')\n",
+        "import pandas\n"
+        "def unsafe(tick):\n"
+        "    return pandas.show_versions('/tmp/aavebench_probe.json')\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.show_versions(as_json='/tmp/aavebench_probe.json')\n",
     ],
 )
 def test_pandas_path_buffer_writers_are_rejected(snippet: str) -> None:

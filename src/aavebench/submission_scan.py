@@ -133,6 +133,7 @@ BLOCKED_ATTR_PATHS = frozenset({
     "pandas.read_pickle",
     "pandas.read_sql",
     "pandas.eval",
+    "pandas.show_versions",
     "pandas.DataFrame.eval",
     "pandas.DataFrame.query",
     "pandas.ExcelFile",
