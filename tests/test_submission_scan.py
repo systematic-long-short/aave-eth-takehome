@@ -516,6 +516,53 @@ class ModelSubmission(Model):
     assert result.accepted, result.to_json()
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    return np.test()\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    return pd.test()\n",
+        "from numpy import test as numpy_test\n"
+        "def unsafe(tick):\n"
+        "    return numpy_test()\n",
+        "from pandas import test as pandas_test\n"
+        "def unsafe(tick):\n"
+        "    runner = pandas_test\n"
+        "    return runner()\n",
+        "import numpy as np\n"
+        "def unsafe(tick):\n"
+        "    runner = np.test\n"
+        "    return runner()\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'run': pd.test}\n"
+        "    return dispatch['run']()\n",
+    ],
+)
+def test_numpy_pandas_test_entrypoints_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert codes & {
+        "blocked-import",
+        "blocked-attribute",
+        "blocked-attribute-call",
+        "blocked-reference",
+    }
+
+
 def test_typing_safe_imports_remain_allowed() -> None:
     result = scan_source(
         """
@@ -1241,6 +1288,133 @@ class ModelSubmission(Model):
             score = fn(tick.weth_supply_apy, 0.0, 1.0)
             return Signal(target_size=float(score))
         return Signal(target_size=0)
+"""
+    )
+    assert result.accepted, result.to_json()
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).apply(dispatch['score'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).apply(fn)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).map(dispatch['score'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).map(fn)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).agg(dispatch['score'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).agg(fn)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).transform(dispatch['score'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).transform(fn)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).pipe(dispatch['score'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).pipe(fn)\n",
+    ],
+)
+def test_pandas_dynamic_callable_method_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).apply(func=dispatch['score'])\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).map(arg=fn)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).agg(func=dispatch.get('score'))\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    fn = dispatch['score']\n"
+        "    return pd.Series([1]).transform(func=fn)\n",
+        "import pandas as pd\n"
+        "def unsafe(tick):\n"
+        "    dispatch = {'score': lambda value: value}\n"
+        "    return pd.Series([1]).pipe(func=dispatch['score'])\n",
+    ],
+)
+def test_pandas_dynamic_callable_method_keyword_callbacks_are_rejected(snippet: str) -> None:
+    result = scan_source(
+        f"""
+from aavebench import Model, Signal, Tick
+{snippet}
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        unsafe(tick)
+        return Signal(target_size=0)
+"""
+    )
+    codes = {finding.code for finding in result.findings}
+    assert not result.accepted, result.to_json()
+    assert "dynamic-call" in codes
+
+
+def test_statically_safe_pandas_method_callback_remains_allowed() -> None:
+    result = scan_source(
+        """
+import numpy as np
+import pandas as pd
+from aavebench import Model, Signal, Tick
+
+class ModelSubmission(Model):
+    def on_tick(self, tick: Tick):
+        dispatch = {"score": np.abs}
+        series = pd.Series([tick.weth_supply_apy])
+        score = series.apply(dispatch["score"]).mean()
+        return Signal(target_size=float(score))
 """
     )
     assert result.accepted, result.to_json()

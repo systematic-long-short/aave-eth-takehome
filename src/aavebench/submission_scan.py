@@ -134,6 +134,7 @@ BLOCKED_ATTR_PATHS = frozenset({
     "pandas.read_sql",
     "pandas.eval",
     "pandas.show_versions",
+    "pandas.test",
     "pandas.DataFrame.eval",
     "pandas.DataFrame.query",
     "pandas.ExcelFile",
@@ -142,6 +143,7 @@ BLOCKED_ATTR_PATHS = frozenset({
     "numpy.fromfile",
     "numpy.memmap",
     "numpy.save",
+    "numpy.test",
     "polars.read_csv",
     "polars.read_json",
     "polars.read_parquet",
@@ -166,6 +168,13 @@ HIGHER_ORDER_CALLBACK_POSITIONS = {
     "filter": (0,),
     "functools.reduce": (0,),
 }
+HIGHER_ORDER_METHOD_CALLBACK_POSITIONS = {
+    "apply": (0,),
+    "map": (0,),
+    "agg": (0,),
+    "transform": (0,),
+    "pipe": (0,),
+}
 HIGHER_ORDER_KEYWORD_CALLBACKS = {
     "bisect.bisect": frozenset({"key"}),
     "bisect.bisect_left": frozenset({"key"}),
@@ -182,6 +191,11 @@ HIGHER_ORDER_KEYWORD_CALLBACKS = {
     "sorted": frozenset({"key"}),
 }
 HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS = {
+    "apply": frozenset({"func"}),
+    "map": frozenset({"arg", "func"}),
+    "agg": frozenset({"func"}),
+    "transform": frozenset({"func"}),
+    "pipe": frozenset({"func"}),
     "sort": frozenset({"key"}),
 }
 BLOCKED_PATH_PREFIXES = (
@@ -1901,6 +1915,14 @@ class SubmissionScanner(ast.NodeVisitor):
                 if target:
                     return f"{path}({keyword.arg}={target})"
         if isinstance(node.func, ast.Attribute):
+            method_path = path or node.func.attr
+            for index in HIGHER_ORDER_METHOD_CALLBACK_POSITIONS.get(node.func.attr, ()):
+                if len(node.args) <= index:
+                    continue
+                target = self._tainted_callable_source(node.args[index])
+                if target:
+                    return f"{method_path}({target})"
+
             method_keyword_names = HIGHER_ORDER_METHOD_KEYWORD_CALLBACKS.get(
                 node.func.attr,
                 frozenset(),
@@ -1909,7 +1931,6 @@ class SubmissionScanner(ast.NodeVisitor):
                 if keyword.arg in method_keyword_names:
                     target = self._tainted_callable_source(keyword.value)
                     if target:
-                        method_path = path or node.func.attr
                         return f"{method_path}({keyword.arg}={target})"
         return ""
 
